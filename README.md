@@ -51,7 +51,7 @@ Start with the files a trainer already writes: TensorBoard events, CSVs, a `run.
 | **Execute** | Kaggle, local and Slurm adapters, administrator-uploaded adapters, placement by cost/capacity/queue/budget, unattended refill |
 | **Progress** | Flows after `harvest.done`, `session.failed` or `run.finished`; run DAGs over run/session/eval/harvest nodes; grid, random and Bayesian sweeps with early stop, live pruning, successive halving and Optuna/Ray/external suggesters |
 | **Govern** | Organisation and project roles, scoped API tokens, OIDC, SCIM 2.0, audit trail, alerts to webhook/email/Slack/Discord/Teams/Telegram/ntfy/Gotify/Feishu/DingTalk/WeCom, project board |
-| **Assets** | Dataset versions with exact file manifests and diffs; artifact versions with sha256, aliases, lineage and cross-project links |
+| **Assets** | Per-project file workspace with folder upload, browsing, zip download, logdir selection and in-place imports; dataset versions with exact file manifests and diffs; artifact versions with sha256, aliases, lineage and cross-project links |
 | **LLM** | OpenTelemetry-style spans, trace roll-up, human scores, command judges and evaluation sets |
 | **Deploy** | One process and one SQLite file; systemd, Docker and an offline bundle for air-gapped hosts |
 
@@ -105,7 +105,7 @@ Python 3.11 or newer is required. Bun is only needed to build the dashboard; the
 | CSV directory | none | metrics and arbitrary tables |
 | Python client | two lines | remote metrics, media, artifacts and datasets |
 | Framework callbacks | one line | Lightning, HuggingFace and Keras |
-| One-shot imports | none | TensorBoard, MLflow, W&B and SwanLab exports |
+| One-shot imports | none | TensorBoard, MLflow, W&B and SwanLab exports, uploaded through the project's Files page |
 | HTTP or MCP | none | every API operation, including agent access |
 
 A project source is ordinary JSON:
@@ -113,6 +113,8 @@ A project source is ordinary JSON:
 ```json
 {"source": {"type": "event-dir", "dir": "/data/tensorboard"}}
 ```
+
+If the logs live on another machine, upload them from the project's **Files** page first. Each project gets a private workspace under `var/projects/<project id>/files`; upload files or a whole folder, then use **Watch this folder** to point the existing watcher at it. The same page imports TensorBoard, W&B, MLflow and SwanLab exports directly from the workspace. Paths are workspace-relative and symbolic links are refused, so a project cannot read outside its own tree.
 
 For a non-TensorBoard trainer, the stdlib client is enough:
 
@@ -145,7 +147,7 @@ run.json ───────────┘                    │
                                          └──▶ REST / MCP
 ```
 
-One process owns the watchers, the API, the executor and the schedulers. SQLite runs in WAL mode; media and artifacts are content-addressed files beside the database. The dashboard is static and is served by the same process. The database is one file, and backing up the data directory carries the SQLite database, the blobs and the monitor's SSH key.
+One process owns the watchers, the API, the executor and the schedulers. SQLite runs in WAL mode; media and artifacts are content-addressed files beside the database. The dashboard is static and is served by the same process. The database is one file, and backing up the data directory carries the SQLite database, the blobs, each project's uploaded workspace and the monitor's SSH key.
 
 STM runs one lab per instance. If you need many independent tenants, run one instance per tenant.
 

@@ -9,6 +9,7 @@ The [README](../README.md) covers the product, quick start and deployment. This 
   - [TensorBoard logdir](#tensorboard-logdir)
   - [Python client](#python-client)
   - [Framework callbacks](#framework-callbacks)
+  - [Workspace files](#workspace-files)
   - [One-shot imports](#one-shot-imports)
   - [3D and molecular media](#3d-and-molecular-media)
   - [SPICE post-train preset](#spice-post-train-preset)
@@ -146,6 +147,14 @@ model.fit(..., callbacks=[framework.keras_callback(run)])
 ```
 
 Metrics arrive through `on_log`, `log_metrics` or each epoch end, whichever the framework offers, filtered to finite numbers. Hyperparameters merge into the run config at `fit` time, after `init` already created the run. Training end closes the run.
+
+### Workspace files
+
+A project's **Files** page is a file manager for logs that do not sit on the monitor host. Each project owns `var/projects/<project id>/files` beside the database. Upload individual files, a whole folder, or drop files onto the page; a browser folder picker keeps the relative tree, so `run/rank0/events.out.tfevents.1` arrives at the same path. Files can be renamed, deleted, downloaded, or downloaded as a zip, and a file that already exists is only replaced when **Replace** is checked.
+
+Two actions connect the workspace to tracking. **Watch this folder** writes the absolute folder path into the project source (`event-dir`, `csv-dir` or `spice-state`) and the regular watcher picks it up on its next scan. **Import from this path** runs the TensorBoard, W&B, MLflow or SwanLab importer against the folder or file without copying it again.
+
+Paths are relative to the workspace and resolved on the server. `..` and absolute paths are refused, and a symbolic link anywhere in the path is rejected rather than followed, so a project manager cannot use the manager to read or delete files outside the project. Uploads stream to a temporary file in the destination directory and are renamed into place after they pass the size check. A file is capped at 2 GiB and a batch at 4 GiB. All workspace routes require project `manage` rights and write to the audit trail.
 
 ### One-shot imports
 

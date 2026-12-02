@@ -307,7 +307,10 @@
 				</div>
 				{#if sourceType !== 'ingest'}
 					<div class="sm:col-span-2">
-						<Label for="sbuild">{sourceType === 'csv-dir' ? 'Runs directory' : sourceType === 'event-dir' ? 'TensorBoard logdir' : 'Build directory'}</Label>
+						<div class="flex items-center justify-between gap-2">
+							<Label for="sbuild">{sourceType === 'csv-dir' ? 'Runs directory' : sourceType === 'event-dir' ? 'TensorBoard logdir' : 'Build directory'}</Label>
+							<Button variant="ghost" size="sm" href={`/p/${project.slug}/files`}>Browse files</Button>
+						</div>
 						<Input id="sbuild" bind:value={watchDir}
 							placeholder={sourceType === 'csv-dir' ? '/data/experiments' : sourceType === 'event-dir' ? '/data/tensorboard' : '/root/spice_posttrain/build/kaggle_posttrain'} />
 					</div>
@@ -490,6 +493,7 @@
 					<Input id="ipath" bind:value={importPath} class="h-8" placeholder="/data/runs/1hyq/tb" />
 				</div>
 				<Button size="sm" variant="outline" onclick={importTensorboard}>Import</Button>
+				<Button size="sm" variant="ghost" href={`/p/${project.slug}/files`}>Upload to workspace</Button>
 			</div>
 			{#if importMsg}
 				<p class="mt-2 text-[11px] text-muted-foreground">{importMsg}</p>

@@ -9,7 +9,7 @@
 	import { Separator } from '#lib/components/ui/separator/index.js';
 	import {
 		Activity, BrainCircuit, FlaskConical, GitBranch, Kanban, LayoutDashboard, LineChart, LogOut,
-		Database, FileText, Maximize2, Package, Settings2, SlidersHorizontal, Workflow
+		Database, FileText, Folder, Maximize2, Package, Settings2, SlidersHorizontal, Workflow
 	} from 'lucide-svelte';
 	import type { Snippet } from 'svelte';
 
@@ -47,6 +47,7 @@
 					{ href: `${base}/graphs`, label: 'Run DAGs', icon: GitBranch },
 					{ href: `${base}/registry`, label: 'Registry', icon: Package },
 					{ href: `${base}/datasets`, label: 'Datasets', icon: Database },
+					{ href: `${base}/files`, label: 'Files', icon: Folder },
 					{ href: `${base}/sweeps`, label: 'Sweeps', icon: SlidersHorizontal },
 					{ href: `${base}/llm`, label: 'LLM traces', icon: BrainCircuit },
 					{ href: `${base}/reports`, label: 'Reports', icon: FileText },
@@ -64,6 +65,7 @@
 		graphs: 'Run DAGs',
 		registry: 'Registry',
 		datasets: 'Datasets',
+		files: 'Files',
 		sweeps: 'Sweeps',
 		llm: 'LLM traces',
 		reports: 'Reports',

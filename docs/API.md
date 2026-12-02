@@ -2,7 +2,7 @@
 
 All routes live under `/api/v1` unless noted. Authentication is a session cookie or `Authorization: Bearer <token>`. A token carries `read`, `write`, `ingest` and/or `exec` scopes and can be bound to one project.
 
-Mutations must send `Content-Type: application/json` or a Bearer token; a form post is rejected with 415. Media upload is a raw body, so it always rides a Bearer token. Artifact upload is the one raw-body path a session cookie may use; it skips only the content-type check, not the permission check, and `SameSite=Lax` keeps a cross-site form from carrying the cookie.
+Mutations must send `Content-Type: application/json`, `multipart/form-data` or a Bearer token; any other form post is rejected with 415. Media upload is a raw body, so it always rides a Bearer token. Artifact upload is the one raw-body path a session cookie may use; it skips only the content-type check, not the permission check, and `SameSite=Lax` keeps a cross-site form from carrying the cookie. Workspace file uploads are multipart and take the session cookie like any other mutation.
 
 A request the caller may not see returns 404 rather than 403.
 
@@ -54,6 +54,26 @@ POST /projects/{pid}/runs
 GET/POST /projects/{pid}/tasks
 PATCH/DELETE /projects/{pid}/tasks/{id}
 ```
+
+## Project files
+
+Every project has a private workspace beside the database (`var/projects/<pid>/files`). Paths in this API are relative to that workspace; `..`, absolute paths and symbolic links are rejected.
+
+```text
+GET    /api/v1/projects/{pid}/files?path=runs/1hyq      list a folder
+POST   /projects/{pid}/files/upload                     multipart: files[] + paths[], overwrite
+POST   /projects/{pid}/files/folder                     {path, name}
+POST   /projects/{pid}/files/rename                     {path, name}
+DELETE /projects/{pid}/files?path=...                   file or tree
+GET    /projects/{pid}/files/download?path=...          one file
+GET    /projects/{pid}/files/archive?path=...           folder or file as zip
+POST   /projects/{pid}/files/source                     {path, type}: point the watcher at a folder
+POST   /projects/{pid}/files/import                     {path, importer, run, prefix}
+```
+
+Upload takes one or more `files` parts and a matching `paths` field per file. A browser folder picker sends paths such as `run/rank0/events.out.tfevents.1`, so the tree is recreated as one request. Existing files return 409 unless `overwrite=true`. A file is capped at 2 GiB and one batch at 4 GiB. The response is `{files, count, bytes}`.
+
+`files/source` sets `config.source.dir` (or `build_dir` for `spice-state`) to the absolute workspace path, so the existing watcher and settings form keep working without knowing where the data directory is. `files/import` runs the TensorBoard, W&B, MLflow or SwanLab importer against a workspace path; `run` is required for TensorBoard.
 
 ## Runs and ingest
 
