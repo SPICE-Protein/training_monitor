@@ -7,7 +7,7 @@
 	import Input from '#lib/components/ui/input.svelte';
 	import Label from '#lib/components/ui/label.svelte';
 	import type { LlmScore, LlmSpan, LlmTrace, Project } from '#lib/types';
-	import { ago } from '#lib/utils';
+	import { ago } from '#lib/format';
 	import { BrainCircuit, ListChecks, Play, Plus, RefreshCw, Trash2 } from 'lucide-svelte';
 
 	type EvalItem = { id: string; index_no: number; input: string; expected: string };

@@ -11,7 +11,7 @@ from spice_monitor.store import sweeps
 from spice_monitor.store.db import init_sync
 from spice_monitor.store.models import User
 
-from helpers import add
+from sync_store import add
 
 PASSWORD = "correct horse battery"
 
@@ -146,7 +146,7 @@ def test_launch_creates_a_job_from_the_trial(client, monkeypatch):
     async def fake_start(app, conn, project, job_id):
         started.append(job_id)
 
-    monkeypatch.setattr(api, "_start_runner", fake_start)
+    monkeypatch.setattr(api.sweeps, "_start_runner", fake_start)
     made = c.post(f"/api/v1/sweeps/{sweep['id']}/trials/{sweep['trials'][0]['id']}/launch",
                   json={"spec": {"queue": ["exp"], "max_episodes": 2}})
     assert made.status_code == 201, made.text
@@ -426,7 +426,7 @@ def test_a_halving_trial_launches_at_its_rung_budget(client, monkeypatch):
     async def fake_start(app, conn, project, job_id):
         return None
 
-    monkeypatch.setattr(api, "_start_runner", fake_start)
+    monkeypatch.setattr(api.sweeps, "_start_runner", fake_start)
     sweep = made.json()
     launched = c.post(
         f"/api/v1/sweeps/{sweep['id']}/trials/{sweep['trials'][0]['id']}/launch",

@@ -301,7 +301,15 @@ Admin → Execution adapters takes one `.py` file and registers it for every pro
 
 ### The monitor's SSH key
 
-Slurm projects with an `ssh_host` log in with a dedicated ed25519 key under `<data dir>/ssh/`, not the operator's key. Admin → Cluster SSH key shows the public half and a rotate button. Put the public key in the remote user's `authorized_keys`, then use Test login, which runs `ssh -i <key> -o BatchMode=yes <host> true`. Creating a Slurm project in the wizard checks the same thing before it continues, so a wrong host or an uninstalled key is caught before the first session. The private key never leaves the host; backing up `var/` carries it.
+Slurm projects with an `ssh_host` log in with a dedicated ed25519 key under `<data dir>/ssh/`, not the operator's key. Admin → Cluster SSH key shows the public half, says whether it was generated here or imported from a cluster, and offers two ways to make the login node trust the monitor.
+
+**Install the monitor key.** Paste the host as `user@login-host`, then press Install monitor key. The server appends the public half to `~/.ssh/authorized_keys` on the remote user, with `grep -qxF` so running it twice does not stack duplicates. This is the usual path when the login node starts without a key you can reach.
+
+**Fetch the key from the login node.** When the cluster already has a keypair and you would rather reuse it, give the remote path (default `~/.ssh/id_ed25519`) and press Fetch private key. The server reads the file over ssh, validates it with `ssh-keygen -y`, and stores it as the monitor key with the public half derived from it. An encrypted key is rejected instead of being stored unusable.
+
+Both directions accept a one-off private key or password for the first contact, because a fresh monitor has no credential the cluster trusts yet. The one-off private key is written to a short-lived file under `<data dir>/ssh/`, the password reaches ssh through `SSH_ASKPASS` in the environment rather than argv, and both are deleted when the request ends. A pasted key can also be imported directly, with an optional public half that is checked against the private one.
+
+Use Test login afterwards, which runs `ssh -i <key> -o BatchMode=yes <host> true`. Creating a Slurm project in the wizard checks the same thing before it continues, so a wrong host or an uninstalled key is caught before the first session. The private key never leaves the host; backing up `var/` carries it.
 
 One job at a time. Each session writes `state/job.json`, versions the state dataset, pushes, polls until terminal, downloads the harvest, then merges it. `merge_harvest` refuses a harvest whose `next_episode` is not ahead of the state on disk, and keeps the old `buffer.npz` when the harvest does not carry one. Kaggle credentials come from the host's `~/.kaggle/kaggle.json`; they are never stored in the database.
 

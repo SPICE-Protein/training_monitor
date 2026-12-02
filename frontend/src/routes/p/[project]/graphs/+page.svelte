@@ -8,7 +8,7 @@
 	import Input from '#lib/components/ui/input.svelte';
 	import Label from '#lib/components/ui/label.svelte';
 	import type { Graph, GraphRun, Project } from '#lib/types';
-	import { ago } from '#lib/utils';
+	import { ago } from '#lib/format';
 	import { ArrowRight, GitBranch, Plus } from 'lucide-svelte';
 
 	let project = $state<Project | null>(null);

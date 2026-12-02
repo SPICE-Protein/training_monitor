@@ -2,7 +2,8 @@
 	import { DropdownMenu as DropdownMenuPrimitive } from "bits-ui";
 	import MinusIcon from '@lucide/svelte/icons/minus';
 	import CheckIcon from '@lucide/svelte/icons/check';
-	import { cn, type WithoutChildrenOrChild } from "$lib/utils.js";
+	import { cn } from '#lib/class-names';
+	import type { WithoutChildrenOrChild } from '#lib/component-props';
 	import type { Snippet } from "svelte";
 
 	let {

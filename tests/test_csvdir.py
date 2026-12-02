@@ -10,7 +10,7 @@ from spice_monitor.sources.manager import SourceManager, source_for
 from spice_monitor.store import db, metrics
 from spice_monitor.store.models import Metric, Project, Run, RunTable
 
-from helpers import count
+from sync_store import count
 
 
 def _tree(tmp_path):

@@ -8,7 +8,7 @@
 	import Label from '#lib/components/ui/label.svelte';
 	import Select from '#lib/components/ui/select.svelte';
 	import type { Project } from '#lib/types';
-	import { ago } from '#lib/utils';
+	import { ago } from '#lib/format';
 	import { Check, Copy, KeyRound, Trash2 } from 'lucide-svelte';
 
 	let tokens = $state<any[]>([]);

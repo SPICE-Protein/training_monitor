@@ -28,9 +28,12 @@ GET  /api/v1/admin/audit                     administrator trail; filter by acti
 GET  /api/v1/admin/adapters
 POST /admin/adapters
 DELETE /admin/adapters/{name}
-GET  /api/v1/admin/ssh
+GET  /api/v1/admin/ssh                      public half, path and origin
 POST /admin/ssh/rotate
 POST /admin/ssh/test
+POST /admin/ssh/import                      store a private key generated on a cluster
+POST /admin/ssh/install                     append the monitor key to a login node
+POST /admin/ssh/fetch                       copy a login node key into the monitor
 GET  /api/v1/admin/alerts
 POST /admin/alerts
 PUT/DELETE /admin/alerts/{id}

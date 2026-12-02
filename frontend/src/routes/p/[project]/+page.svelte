@@ -11,7 +11,7 @@
 	import Select from '#lib/components/ui/select.svelte';
 	import Tabs from '#lib/components/ui/tabs.svelte';
 	import type { LayoutDoc, Media, Panel, PanelSpec, Project, Run } from '#lib/types';
-	import { ago } from '#lib/utils';
+	import { ago } from '#lib/format';
 	import { Layers, Maximize2, Plus, RefreshCw, Settings2, Trash2 } from 'lucide-svelte';
 	import { onMount } from 'svelte';
 

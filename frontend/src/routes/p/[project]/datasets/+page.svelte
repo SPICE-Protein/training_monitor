@@ -9,7 +9,7 @@
 	import Label from '#lib/components/ui/label.svelte';
 	import Select from '#lib/components/ui/select.svelte';
 	import type { Dataset, Project } from '#lib/types';
-	import { ago, fmt } from '#lib/utils';
+	import { ago, fmt } from '#lib/format';
 	import { Database, GitCompare, Plus, Trash2 } from 'lucide-svelte';
 
 	let project = $state<Project | null>(null);

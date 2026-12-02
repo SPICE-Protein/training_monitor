@@ -15,7 +15,7 @@
 	import { isMesh, isMolecule, meshFormat, moleculeFormat } from '#lib/media';
 	import { api, apiErrorMessage } from '#lib/api';
 	import type { Artifact, Media, Project, Run } from '#lib/types';
-	import { ago, fmt, humanize } from '#lib/utils';
+	import { ago, fmt, humanize } from '#lib/format';
 	import { ArrowLeft, Share2, Trash2 } from 'lucide-svelte';
 
 	let project = $state<Project | null>(null);

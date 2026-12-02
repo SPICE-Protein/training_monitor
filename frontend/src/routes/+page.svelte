@@ -10,7 +10,7 @@
 	import Textarea from '#lib/components/ui/textarea.svelte';
 	import { session } from '#lib/session.svelte';
 	import type { AdapterSchema, DashboardPreset, Org, Project } from '#lib/types';
-	import { ago } from '#lib/utils';
+	import { ago } from '#lib/format';
 	import { ArrowRight, FolderPlus, KeyRound, Plus } from 'lucide-svelte';
 
 	let projects = $state<Project[]>([]);

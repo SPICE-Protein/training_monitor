@@ -8,7 +8,7 @@
 	import Input from '#lib/components/ui/input.svelte';
 	import Label from '#lib/components/ui/label.svelte';
 	import type { LayoutDoc, Project, Run } from '#lib/types';
-	import { ago } from '#lib/utils';
+	import { ago } from '#lib/format';
 	import { ChevronRight, FileText, Plus } from 'lucide-svelte';
 
 	type Report = {

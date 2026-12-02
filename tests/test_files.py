@@ -14,7 +14,7 @@ from spice_monitor.store import files as files_store
 from spice_monitor.store.db import init_sync
 from spice_monitor.store.models import User
 
-from helpers import add
+from sync_store import add
 
 PASSWORD = "correct horse battery"
 

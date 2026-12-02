@@ -13,7 +13,7 @@ from spice_monitor.exec.state_store import LocalStateStore, merge_harvest, read_
 from spice_monitor.store import db, sweeps
 from spice_monitor.store.models import (ExecJob, Org, Project, Run, RunSession)
 
-from helpers import add, fetch, first, update
+from sync_store import add, fetch, first, update
 
 
 def _flows():

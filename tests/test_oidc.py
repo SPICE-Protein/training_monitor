@@ -16,7 +16,7 @@ from spice_monitor.server.app import create_app
 from spice_monitor.store.db import init_sync
 from spice_monitor.store.models import Audit, OidcState, User
 
-from helpers import add, fetch, update
+from sync_store import add, fetch, update
 
 ISSUER = "https://idp.example"
 EMAIL = "ada@example.com"

@@ -13,7 +13,7 @@ from spice_monitor.sources import tensorboard_import
 from spice_monitor.store.db import connect, init_sync
 from spice_monitor.store.models import Metric, Org, Project, User
 
-from helpers import add, count
+from sync_store import add, count
 
 PASSWORD = "correct horse battery"
 

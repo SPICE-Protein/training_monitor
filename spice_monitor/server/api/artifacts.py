@@ -1,0 +1,245 @@
+# SPDX-License-Identifier: AGPL-3.0-or-later
+
+"""Artifact versions, lineage, links and aliases."""
+from __future__ import annotations
+import asyncio
+from fastapi import APIRouter, Depends, HTTPException, Request
+from sqlalchemy.exc import IntegrityError
+from sqlalchemy.ext.asyncio import AsyncSession
+from ...auth import rbac
+from ...store import artifacts as artifacts_store, blobs
+from .schemas import ArtifactIn, ArtifactLinkIn
+from .access import _project, _run, _run_by_name, db, principal
+
+ARTIFACT_MAX_BYTES = 64 * 1024 * 1024
+router = APIRouter()
+
+# --------------------------------------------------------------- artifacts
+async def _artifact(conn, who: rbac.Principal, artifact_id: str,
+                    need: str = "read") -> dict:
+    item = await artifacts_store.get(conn, artifact_id)
+    if item is None:
+        raise HTTPException(404, "artifact not found")
+    await _project(conn, who, item["project_id"], need)
+    return item
+
+
+async def _visible_project_ids(conn, who: rbac.Principal) -> set[str]:
+    return {item["id"] for item in await rbac.visible_projects(conn, who)}
+
+
+def _visible_link(row: dict, visible: set[str]) -> bool:
+    """A link is visible only when its run's project is readable."""
+    project = row.get("run_project_id")
+    return not project or project in visible
+
+
+async def _artifact_links(conn, who: rbac.Principal,
+                          artifact_id: str) -> list[dict]:
+    """Links on an artifact, minus runs in projects this principal cannot read."""
+    visible = await _visible_project_ids(conn, who)
+    return [row for row in await artifacts_store.links(conn, artifact_id)
+            if _visible_link(row, visible)]
+
+
+@router.get("/projects/{pid}/artifacts")
+async def project_artifacts(pid: str, name: str = "", kind: str = "",
+                            limit: int = 300,
+                            who: rbac.Principal = Depends(principal),
+                            conn: AsyncSession = Depends(db)):
+    await _project(conn, who, pid)
+    items = await artifacts_store.list_artifacts(conn, pid, name, kind, limit)
+    visible = await _visible_project_ids(conn, who)
+    for item in items:
+        item["links"] = [row for row in item.get("links") or []
+                        if _visible_link(row, visible)]
+    return {"artifacts": items}
+
+
+@router.post("/projects/{pid}/artifacts", status_code=201)
+async def register_artifact(pid: str, body: ArtifactIn,
+                            who: rbac.Principal = Depends(principal),
+                            conn: AsyncSession = Depends(db)):
+    """Register a version. A kernel with an ingest token may call this."""
+    await _project(conn, who, pid, "ingest")
+    run_id = ""
+    if body.run:
+        run = await _run_by_name(conn, pid, body.run)
+        run_id = run["id"]
+    try:
+        item = await artifacts_store.register(
+            conn, pid, body.name, kind=body.kind, uri=body.uri,
+            sha256=body.sha256, size=body.size, meta=body.meta,
+            version=body.version, run_id=run_id or None, role=body.role,
+            created_by=who.user_id)
+    except IntegrityError as exc:
+        raise HTTPException(409, "that name and version already exists") from exc
+    await conn.commit()
+    item["links"] = await artifacts_store.links(conn, item["id"])
+    return item
+
+
+@router.post("/projects/{pid}/artifacts/upload", status_code=201)
+async def upload_artifact(pid: str, request: Request, name: str,
+                          kind: str = "file", run: str = "", role: str = "output",
+                          who: rbac.Principal = Depends(principal),
+                          conn: AsyncSession = Depends(db)):
+    """Store the raw request body as a blob and register it as a version.
+
+    Raw bytes keep the client stdlib-only, matching the media endpoint.
+    """
+    await _project(conn, who, pid, "ingest")
+    data = await request.body()
+    if not data:
+        raise HTTPException(400, "empty body")
+    if len(data) > ARTIFACT_MAX_BYTES:
+        raise HTTPException(413, f"artifact is limited to {ARTIFACT_MAX_BYTES} bytes")
+    run_id = ""
+    if run:
+        run_id = (await _run_by_name(conn, pid, run))["id"]
+    root = blobs.root_for(request.app.state.db_path)
+    sha = await asyncio.to_thread(blobs.put, root, data)
+    mime = (request.headers.get("content-type") or "application/octet-stream")
+    mime = mime.split(";")[0].strip().lower() or "application/octet-stream"
+    item = await artifacts_store.register(
+        conn, pid, name, kind=kind, uri=f"blob://{sha}", sha256=sha,
+        size=len(data), meta={"mime": mime}, run_id=run_id or None, role=role,
+        created_by=who.user_id)
+    await conn.commit()
+    item["links"] = await artifacts_store.links(conn, item["id"])
+    return item
+
+
+@router.get("/projects/{pid}/artifacts/{aid}")
+async def get_artifact(pid: str, aid: str,
+                       who: rbac.Principal = Depends(principal),
+                       conn: AsyncSession = Depends(db)):
+    item = await _artifact(conn, who, aid)
+    if item["project_id"] != pid:
+        raise HTTPException(404, "artifact not found")
+    item["links"] = await _artifact_links(conn, who, aid)
+    return item
+
+
+@router.get("/projects/{pid}/artifacts/{aid}/lineage")
+async def artifact_lineage(pid: str, aid: str, depth: int = 3,
+                           who: rbac.Principal = Depends(principal),
+                           conn: AsyncSession = Depends(db)):
+    item = await _artifact(conn, who, aid)
+    if item["project_id"] != pid:
+        raise HTTPException(404, "artifact not found")
+    graph = await artifacts_store.lineage(conn, aid, depth=max(1, min(depth, 6)))
+    visible = await _visible_project_ids(conn, who)
+    kept = {node["id"] for node in graph["nodes"]
+            if not node.get("project_id") or node["project_id"] in visible}
+    graph["nodes"] = [node for node in graph["nodes"] if node["id"] in kept]
+    graph["edges"] = [edge for edge in graph["edges"]
+                      if edge["from"] in kept and edge["to"] in kept]
+    return graph
+
+
+@router.delete("/projects/{pid}/artifacts/{aid}", status_code=204)
+async def delete_artifact(pid: str, aid: str,
+                          who: rbac.Principal = Depends(principal),
+                          conn: AsyncSession = Depends(db)):
+    item = await _artifact(conn, who, aid, "write")
+    if item["project_id"] != pid:
+        raise HTTPException(404, "artifact not found")
+    await artifacts_store.delete(conn, aid)
+    await conn.commit()
+
+
+@router.post("/projects/{pid}/artifacts/{aid}/links", status_code=201)
+async def link_artifact(pid: str, aid: str, body: ArtifactLinkIn,
+                        who: rbac.Principal = Depends(principal),
+                        conn: AsyncSession = Depends(db)):
+    """Link a version to a run in `pid`.
+
+    The artifact may live in another project: using it as an input needs
+    read access there, claiming it as an output needs write access, and the
+    caller always needs write access to the run's own project.
+    """
+    await _project(conn, who, pid, "write")
+    item = await artifacts_store.get(conn, aid)
+    if item is None:
+        raise HTTPException(404, "artifact not found")
+    role = body.role if body.role in artifacts_store.ROLES else "output"
+    if item["project_id"] != pid:
+        await _project(conn, who, item["project_id"],
+                       "write" if role == "output" else "read")
+    run = await _run_by_name(conn, pid, body.run)
+    await artifacts_store.link(conn, aid, run["id"], role)
+    await conn.commit()
+    return {"ok": True}
+
+
+@router.delete("/projects/{pid}/artifacts/{aid}/links", status_code=204)
+async def unlink_artifact(pid: str, aid: str, run: str, role: str = "output",
+                          who: rbac.Principal = Depends(principal),
+                          conn: AsyncSession = Depends(db)):
+    await _project(conn, who, pid, "write")
+    item = await artifacts_store.get(conn, aid)
+    if item is None:
+        raise HTTPException(404, "artifact not found")
+    if item["project_id"] != pid:
+        await _project(conn, who, item["project_id"], "read")
+    found = await _run_by_name(conn, pid, run)
+    await artifacts_store.unlink(conn, aid, found["id"], role)
+    await conn.commit()
+
+
+@router.put("/projects/{pid}/artifacts/{aid}/aliases/{alias}")
+async def set_artifact_alias(pid: str, aid: str, alias: str,
+                             who: rbac.Principal = Depends(principal),
+                             conn: AsyncSession = Depends(db)):
+    """Point a moving label such as `best` or `prod` at this version."""
+    await _project(conn, who, pid, "write")
+    item = await artifacts_store.get(conn, aid)
+    if item is None or item["project_id"] != pid:
+        raise HTTPException(404, "artifact not found")
+    try:
+        item = await artifacts_store.set_alias(conn, pid, aid, alias)
+    except ValueError as exc:
+        raise HTTPException(400, str(exc)) from exc
+    await conn.commit()
+    item["links"] = await _artifact_links(conn, who, aid)
+    return item
+
+
+@router.delete("/projects/{pid}/artifacts/{aid}/aliases/{alias}",
+               status_code=204)
+async def remove_artifact_alias(pid: str, aid: str, alias: str,
+                                who: rbac.Principal = Depends(principal),
+                                conn: AsyncSession = Depends(db)):
+    await _project(conn, who, pid, "write")
+    item = await artifacts_store.get(conn, aid)
+    if item is None or item["project_id"] != pid:
+        raise HTTPException(404, "artifact not found")
+    await artifacts_store.remove_alias(conn, pid, aid, alias)
+    await conn.commit()
+
+
+@router.get("/projects/{pid}/aliases/{name}/{alias}")
+async def resolve_artifact_alias(pid: str, name: str, alias: str,
+                                 who: rbac.Principal = Depends(principal),
+                                 conn: AsyncSession = Depends(db)):
+    await _project(conn, who, pid)
+    item = await artifacts_store.resolve_alias(conn, pid, name, alias)
+    if item is None:
+        raise HTTPException(404, "no artifact carries that alias")
+    item["links"] = await _artifact_links(conn, who, item["id"])
+    return item
+
+
+@router.get("/runs/{run_id}/artifacts")
+async def run_artifacts(run_id: str, who: rbac.Principal = Depends(principal),
+                        conn: AsyncSession = Depends(db)):
+    run = await _run(conn, who, run_id)
+    data = await artifacts_store.for_run(conn, run_id)
+    visible = await _visible_project_ids(conn, who)
+    for bucket in ("inputs", "outputs"):
+        data[bucket] = [item for item in data[bucket]
+                        if not item.get("project_id")
+                        or item["project_id"] in visible]
+    return {"run": {"id": run["id"], "key": run["key"],
+                    "project_id": run["project_id"]}, **data}

@@ -12,7 +12,7 @@
 	import Textarea from '#lib/components/ui/textarea.svelte';
 	import { session } from '#lib/session.svelte';
 	import type { AdapterSchema, Project } from '#lib/types';
-	import { copyText } from '#lib/utils';
+	import { copyText } from '#lib/clipboard';
 	import { BellRing, Check, Copy, KeyRound, Trash2 } from 'lucide-svelte';
 
 	let project = $state<Project | null>(null);

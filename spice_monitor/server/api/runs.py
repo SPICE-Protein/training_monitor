@@ -1,0 +1,392 @@
+# SPDX-License-Identifier: AGPL-3.0-or-later
+
+"""Runs, ingest, metrics, media, annotations, shares and logs."""
+from __future__ import annotations
+import asyncio
+import json
+import time
+from fastapi import APIRouter, Body, Depends, HTTPException, Request, Response
+from sqlalchemy import select
+from sqlalchemy.ext.asyncio import AsyncSession
+from ...auth import rbac
+from ...sources import source_for
+from ...sources.spice import dedup_pathb
+from ...store import audit as audit_store, blobs, media, metrics, runs as runs_store, sweeps as sweeps_store, users as users_store
+from ...store.db import row as as_row, rows as as_rows, select_rows
+from ...store.models import Annotation, Run, RunTable
+from .schemas import HeartbeatIn, IngestIn, MetricsIn, RunIn, SessionBeatIn, ShareIn
+from .access import _project, _run, _token_principal, db, principal
+
+MEDIA_MAX_BYTES = 25 * 1024 * 1024
+router = APIRouter()
+
+# ------------------------------------------------------------------- runs
+@router.get("/projects/{pid}/runs")
+async def project_runs(pid: str, who: rbac.Principal = Depends(principal),
+                       conn: AsyncSession = Depends(db)):
+    await _project(conn, who, pid)
+    return {"runs": await runs_store.list_runs(conn, pid)}
+
+
+@router.post("/projects/{pid}/runs", status_code=201)
+async def upsert_run(pid: str, body: RunIn,
+                     who: rbac.Principal = Depends(principal),
+                     conn: AsyncSession = Depends(db)):
+    # A kernel's ingest token registers its own run on start-up; ingesting
+    # metrics already creates the row, so refusing here would only lose the
+    # config the client sends along with it.
+    await _project(conn, who, pid, "write" if who.may("write") else "ingest")
+    run_id = await runs_store.upsert(conn, pid, body.key,
+                                     name=body.name or body.key,
+                                     config=body.config, state=body.state)
+    await conn.commit()
+    return {"id": run_id, "key": body.key}
+
+
+@router.post("/projects/{pid}/ingest/metrics", status_code=204)
+async def ingest_metrics(pid: str, body: IngestIn,
+                         who: rbac.Principal = Depends(principal),
+                         conn: AsyncSession = Depends(db)):
+    """Write points by run key, for kernels that only know the project token."""
+    await _project(conn, who, pid, "ingest")
+    run_id = await runs_store.upsert(conn, pid, body.run,
+                                     name=body.run.upper())
+    now = time.time()
+    counts = await metrics.counts_for(
+        conn, run_id, [(p.key, p.step) for p in body.points])
+    points = []
+    for p in body.points:
+        attempt = p.attempt
+        if attempt is None:
+            attempt = counts.get((p.key, p.step), 0)
+            counts[(p.key, p.step)] = attempt + 1
+        points.append((p.key, p.step, attempt, p.value, p.wall or now))
+    await metrics.log_points(conn, run_id, points)
+    await runs_store.touch(conn, run_id)
+    await conn.commit()
+
+
+@router.post("/projects/{pid}/ingest/heartbeat", status_code=204)
+async def ingest_heartbeat(pid: str, body: HeartbeatIn,
+                           who: rbac.Principal = Depends(principal),
+                           conn: AsyncSession = Depends(db)):
+    await _project(conn, who, pid, "ingest")
+    fields = {"name": body.run.upper()}
+    if body.state:
+        fields["state"] = body.state
+    run_id = await runs_store.upsert(conn, pid, body.run, **fields)
+    await runs_store.update_summary(conn, run_id, body.data)
+    await runs_store.touch(conn, run_id)
+    await sweeps_store.maybe_prune_run(conn, run_id)
+    await conn.commit()
+
+
+@router.post("/projects/{pid}/ingest/session", status_code=204)
+async def ingest_session(pid: str, body: SessionBeatIn, request: Request,
+                         conn: AsyncSession = Depends(db)):
+    """One episode of progress from a session that is still running.
+
+    A Kaggle session cannot be read until it is harvested, so the training
+    loop posts its own heartbeat per episode. That code predates this API and
+    sends the token as `X-Auth-Token`; a Bearer token is accepted too. The
+    points use the metric names the harvest writes, so the live sample is
+    replaced by the full row at the same step when the session ends.
+    """
+    plaintext = request.headers.get("X-Auth-Token", "")
+    if not plaintext:
+        header = request.headers.get("Authorization", "")
+        if header.lower().startswith("bearer "):
+            plaintext = header[7:].strip()
+    if not plaintext:
+        raise HTTPException(401, "bad token")
+    who = await _token_principal(conn, plaintext)
+    await _project(conn, who, pid, "ingest")
+
+    run_id = await runs_store.upsert(conn, pid, body.tag,
+                                     name=body.tag.upper(), state="running",
+                                     adapter="kaggle")
+    now = time.time()
+    values = [("b_q_mean", body.q_mean), ("site_q_mean", body.q_site_mean),
+              ("fit_best", body.fit_best), ("fit_mean", body.fit_mean),
+              ("n_survivors", body.n_survivors),
+              ("b_steps_mean", body.steps_mean)]
+    env = {}
+    if body.env and len(body.env) == 3:
+        env = {"ph": body.env[0], "temp": body.env[1],
+               "ionic": body.env[2]}
+        values += [("env_ph", body.env[0]), ("env_temp", body.env[1]),
+                   ("env_ionic", body.env[2])]
+    points = [(key, float(body.ep), 0, value, body.ts or now)
+              for key, value in values if value is not None]
+    await metrics.log_points(conn, run_id, points)
+
+    run = await runs_store.get(conn, run_id) or {}
+    summary = run.get("summary") or {}
+    patch = {"status": "running",
+             "episodes": max(int(summary.get("episodes") or 0), body.ep + 1),
+             "last_q": body.q_mean, "last_fit": body.fit_best,
+             "last_survivors": body.n_survivors}
+    if body.max_episodes:
+        patch["max_episodes"] = body.max_episodes
+    if env:
+        patch["last_env"] = env
+    best = summary.get("best_q")
+    if body.q_mean is not None and (best is None or body.q_mean > best):
+        patch["best_q"] = body.q_mean
+    await runs_store.update_summary(conn, run_id, patch)
+    await runs_store.touch(conn, run_id)
+    await conn.commit()
+
+
+@router.post("/projects/{pid}/ingest/media", status_code=201)
+async def ingest_media(pid: str, request: Request, run: str, key: str = "figure",
+                       step: float = 0.0,
+                       who: rbac.Principal = Depends(principal),
+                       conn: AsyncSession = Depends(db)):
+    """Upload one image or file as the raw request body.
+
+    Raw bytes rather than multipart keep the client stdlib-only and the form
+    parser out of the dependency list. The media type comes from the request
+    header, so a caller that does not set one gets a download link instead of
+    a broken `<img>`.
+    """
+    await _project(conn, who, pid, "ingest")
+    data = await request.body()
+    if not data:
+        raise HTTPException(400, "empty body")
+    if len(data) > MEDIA_MAX_BYTES:
+        raise HTTPException(413, f"media is limited to {MEDIA_MAX_BYTES} bytes")
+    mime = (request.headers.get("content-type") or "application/octet-stream")
+    mime = mime.split(";")[0].strip().lower() or "application/octet-stream"
+    run_id = await runs_store.upsert(conn, pid, run, name=run.upper())
+    root = blobs.root_for(request.app.state.db_path)
+    sha = await asyncio.to_thread(blobs.put, root, data)
+    media_id = await media.log(conn, run_id, key, float(step), mime, sha,
+                               len(data))
+    await runs_store.touch(conn, run_id)
+    await conn.commit()
+    return {"id": media_id, "key": key, "step": float(step), "sha256": sha,
+            "size": len(data), "mime": mime}
+
+
+@router.post("/runs/{run_id}/metrics", status_code=204)
+async def run_metrics(run_id: str, body: MetricsIn,
+                      who: rbac.Principal = Depends(principal),
+                      conn: AsyncSession = Depends(db)):
+    run = await _run(conn, who, run_id)
+    if not await rbac.allows(conn, who, run["project_id"], "write"):
+        raise HTTPException(404, "run not found")
+    now = time.time()
+    counts = await metrics.counts_for(
+        conn, run_id, [(p.key, p.step) for p in body.points])
+    points = []
+    for p in body.points:
+        attempt = p.attempt
+        if attempt is None:
+            attempt = counts.get((p.key, p.step), 0)
+            counts[(p.key, p.step)] = attempt + 1
+        points.append((p.key, p.step, attempt, p.value, p.wall or now))
+    await metrics.log_points(conn, run_id, points)
+    await runs_store.touch(conn, run_id)
+    await conn.commit()
+
+
+@router.get("/runs/{run_id}")
+async def get_run(run_id: str, who: rbac.Principal = Depends(principal),
+                  conn: AsyncSession = Depends(db)):
+    run = await _run(conn, who, run_id)
+    return {"run": run, "keys": await metrics.keys(conn, run_id)}
+
+
+@router.get("/runs/{run_id}/metrics")
+async def run_series(run_id: str, keys: str = "", max_points: int = 1500,
+                     who: rbac.Principal = Depends(principal),
+                     conn: AsyncSession = Depends(db)):
+    await _run(conn, who, run_id)
+    wanted = [k.strip() for k in keys.split(",") if k.strip()]
+    if not wanted:
+        wanted = (await metrics.keys(conn, run_id))[:metrics.MAX_KEYS]
+    return {"run_id": run_id,
+            "series": await metrics.series_map(
+                conn, run_id, wanted,
+                max(3, min(max_points, metrics.MAX_POINTS)))}
+
+
+@router.get("/projects/{pid}/series")
+async def project_series(pid: str, runs: str = "", keys: str = "",
+                         max_points: int = 800,
+                         who: rbac.Principal = Depends(principal),
+                         conn: AsyncSession = Depends(db)):
+    """Series for several runs at once, which is what the compare view reads.
+
+    Runs are named by id. A run from another project is dropped rather than
+    refused, so a shared link that loses access shows less, not an error.
+    Without `runs`, the 20 most recently updated runs are used.
+    """
+    await _project(conn, who, pid)
+    wanted_ids = [item.strip() for item in runs.split(",") if item.strip()]
+    if wanted_ids:
+        found = as_rows(await conn.execute(
+            select_rows(Run).where(Run.project_id == pid,
+                                   Run.id.in_(wanted_ids))))
+        order = {run_id: index for index, run_id in enumerate(wanted_ids)}
+        rows = sorted(found, key=lambda row: order.get(row["id"], len(order)))
+    else:
+        rows = as_rows(await conn.execute(
+            select_rows(Run).where(Run.project_id == pid)
+            .order_by(Run.updated_at.desc()).limit(20)))
+    wanted_keys = [key.strip() for key in keys.split(",") if key.strip()]
+    out = []
+    for row in rows:
+        run = await runs_store.get(conn, row["id"]) or {}
+        available = wanted_keys or (await metrics.keys(conn, row["id"]))[:8]
+        out.append({
+            "id": row["id"], "key": row["key"], "name": row["name"],
+            "color": row["color"], "state": row["state"],
+            "tags": run.get("tags") or [],
+            "summary": run.get("summary") or {},
+            "series": await metrics.series_map(
+                conn, row["id"], available, max(50, min(max_points, 4000))),
+        })
+    return {"runs": out}
+
+
+@router.get("/runs/{run_id}/tables")
+async def run_tables(run_id: str, who: rbac.Principal = Depends(principal),
+                     conn: AsyncSession = Depends(db)):
+    """Which tables a run has, so a panel with no kind can pick the first."""
+    await _run(conn, who, run_id)
+    found = await conn.execute(
+        select(RunTable.kind, RunTable.nrows, RunTable.updated_at)
+        .where(RunTable.run_id == run_id).order_by(RunTable.kind))
+    return {"tables": as_rows(found)}
+
+
+@router.get("/runs/{run_id}/tables/{kind}")
+async def run_table(run_id: str, kind: str,
+                    who: rbac.Principal = Depends(principal),
+                    conn: AsyncSession = Depends(db)):
+    await _run(conn, who, run_id)
+    row = as_row(await conn.execute(
+        select(RunTable.header, RunTable.rows).where(RunTable.run_id == run_id,
+                                                      RunTable.kind == kind)))
+    if row is None:
+        return {"header": [], "rows": []}
+    header, rows = json.loads(row["header"]), json.loads(row["rows"])
+    if kind.startswith("pathb"):
+        # Same rule as the run summary: one row per (episode, mutation), so
+        # the table cannot show more candidates than the card counts.
+        rows = dedup_pathb(header, rows)
+    return {"header": header, "rows": rows}
+
+
+@router.get("/runs/{run_id}/media")
+async def run_media(run_id: str, key: str = "", limit: int = 50,
+                    who: rbac.Principal = Depends(principal),
+                    conn: AsyncSession = Depends(db)):
+    await _run(conn, who, run_id)
+    limit = max(1, min(200, limit))
+    return {"media": await media.latest(conn, run_id, key or None, limit),
+            "keys": await media.keys(conn, run_id)}
+
+
+@router.get("/media/{media_id}")
+async def get_media(media_id: str, request: Request,
+                    who: rbac.Principal = Depends(principal),
+                    conn: AsyncSession = Depends(db)):
+    row = await media.get(conn, media_id)
+    if row is None:
+        raise HTTPException(404, "media not found")
+    await _run(conn, who, row["run_id"])
+    root = blobs.root_for(request.app.state.db_path)
+    data = await asyncio.to_thread(blobs.read, root, row["sha256"])
+    if data is None:
+        raise HTTPException(404, "media bytes are missing")
+    return Response(content=data, media_type=row["mime"], headers={
+        "Cache-Control": "private, max-age=86400",
+        "Content-Disposition": "inline"})
+
+
+@router.get("/runs/{run_id}/annotations")
+async def run_annotations(run_id: str, who: rbac.Principal = Depends(principal),
+                          conn: AsyncSession = Depends(db)):
+    await _run(conn, who, run_id)
+    found = await conn.execute(select_rows(Annotation)
+                               .where(Annotation.run_id == run_id)
+                               .order_by(Annotation.created_at))
+    return {"annotations": as_rows(found)}
+
+
+async def _shareable_run(conn, who: rbac.Principal, run_id: str) -> dict:
+    run = await _run(conn, who, run_id)
+    if not await rbac.allows(conn, who, run["project_id"], "write"):
+        raise HTTPException(404, "run not found")
+    return run
+
+
+@router.get("/runs/{run_id}/shares")
+async def get_run_shares(run_id: str, who: rbac.Principal = Depends(principal),
+                         conn: AsyncSession = Depends(db)):
+    await _shareable_run(conn, who, run_id)
+    return {"shares": await rbac.run_shares(conn, run_id)}
+
+
+@router.post("/runs/{run_id}/shares", status_code=201)
+async def add_run_share(run_id: str, body: ShareIn,
+                        who: rbac.Principal = Depends(principal),
+                        conn: AsyncSession = Depends(db)):
+    run = await _shareable_run(conn, who, run_id)
+    email = body.email.strip().lower()
+    if not email:
+        raise HTTPException(400, "an email address is required")
+    target = await users_store.find_by_email(conn, email)
+    if target is None:
+        raise HTTPException(404, "user not found")
+    if target["id"] == who.user_id:
+        raise HTTPException(400, "you already have access")
+    if target["is_admin"] or await rbac.project_role(
+            conn, target["id"], run["project_id"]):
+        raise HTTPException(400, "user already has access through the project")
+    if await rbac.run_granted(conn, target["id"], run_id):
+        raise HTTPException(400, "this run is already shared with that user")
+    await rbac.share_run(conn, run_id, target["id"], who.user_id)
+    await audit_store.write(conn, who.user_id, "run.share", run_id,
+                            {"email": email})
+    await conn.commit()
+    return {"user_id": target["id"], "email": target["email"]}
+
+
+@router.delete("/runs/{run_id}/shares/{user_id}", status_code=204)
+async def remove_run_share(run_id: str, user_id: str,
+                           who: rbac.Principal = Depends(principal),
+                           conn: AsyncSession = Depends(db)):
+    await _shareable_run(conn, who, run_id)
+    await rbac.unshare_run(conn, run_id, user_id)
+    await audit_store.write(conn, who.user_id, "run.unshare", run_id,
+                            {"user_id": user_id})
+    await conn.commit()
+
+
+@router.post("/runs/{run_id}/heartbeat", status_code=204)
+async def heartbeat(run_id: str, body: dict = Body(default_factory=dict),
+                    who: rbac.Principal = Depends(principal),
+                    conn: AsyncSession = Depends(db)):
+    run = await _run(conn, who, run_id)
+    if not await rbac.allows(conn, who, run["project_id"], "write"):
+        raise HTTPException(404, "run not found")
+    await runs_store.update_summary(conn, run_id, body)
+    await runs_store.touch(conn, run_id)
+    await sweeps_store.maybe_prune_run(conn, run_id)
+    await conn.commit()
+
+
+@router.get("/projects/{pid}/logs")
+async def project_logs(pid: str, name: str = "train", tag: str = "",
+                       lines: int = 200,
+                       who: rbac.Principal = Depends(principal),
+                       conn: AsyncSession = Depends(db)):
+    project = await _project(conn, who, pid)
+    source = source_for(pid, project["config"])
+    if source is None:
+        raise HTTPException(404, "project has no watched directory")
+    return {"text": await asyncio.to_thread(source.log_tail, name, tag, lines)}

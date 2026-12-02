@@ -9,7 +9,7 @@
 	import Label from '#lib/components/ui/label.svelte';
 	import Select from '#lib/components/ui/select.svelte';
 	import type { Flow, Project } from '#lib/types';
-	import { ago } from '#lib/utils';
+	import { ago } from '#lib/format';
 	import { ArrowRight, Plus, Workflow } from 'lucide-svelte';
 
 	let project = $state<Project | null>(null);

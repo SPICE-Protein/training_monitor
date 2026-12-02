@@ -5,7 +5,7 @@
 	import Button from '#lib/components/ui/button.svelte';
 	import Card from '#lib/components/ui/card.svelte';
 	import type { Project, Run } from '#lib/types';
-	import { ago, fmt } from '#lib/utils';
+	import { ago, fmt } from '#lib/format';
 	import { ChevronRight } from 'lucide-svelte';
 
 	let project = $state<Project | null>(null);

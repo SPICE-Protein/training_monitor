@@ -1,7 +1,8 @@
 <script lang="ts">
 	import { DropdownMenu as DropdownMenuPrimitive } from "bits-ui";
 	import CheckIcon from '@lucide/svelte/icons/check';
-	import { cn, type WithoutChild } from "$lib/utils.js";
+	import { cn } from '#lib/class-names';
+	import type { WithoutChild } from '#lib/component-props';
 
 	let {
 		ref = $bindable(null),

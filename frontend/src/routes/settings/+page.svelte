@@ -8,7 +8,7 @@
 	import Input from '#lib/components/ui/input.svelte';
 	import Label from '#lib/components/ui/label.svelte';
 	import type { User } from '#lib/types';
-	import { ago } from '#lib/utils';
+	import { ago } from '#lib/format';
 	import { LogOut } from 'lucide-svelte';
 
 	let name = $state(session.user?.name ?? '');

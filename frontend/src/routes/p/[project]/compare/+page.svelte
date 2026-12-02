@@ -9,7 +9,7 @@
 	import Label from '#lib/components/ui/label.svelte';
 	import Select from '#lib/components/ui/select.svelte';
 	import type { Project, Run } from '#lib/types';
-	import { copyText, fmt } from '#lib/utils';
+	import { copyText } from '#lib/clipboard'; import { fmt } from '#lib/format';
 	import { Check, Copy, Link2 } from 'lucide-svelte';
 
 	const PALETTE = ['#00a6f4', '#f3be46', '#34d399', '#a78bfa', '#fb7185',

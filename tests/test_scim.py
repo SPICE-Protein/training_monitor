@@ -12,7 +12,7 @@ from spice_monitor.server.app import create_app
 from spice_monitor.store.db import init_sync
 from spice_monitor.store.models import ApiToken, AuthSession, Project, User
 
-from helpers import add, count, first
+from sync_store import add, count, first
 
 TOKEN = "scim-test-token"
 HEADERS = {"Authorization": "Bearer " + TOKEN}

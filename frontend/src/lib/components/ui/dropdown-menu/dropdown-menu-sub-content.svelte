@@ -1,6 +1,7 @@
 <script lang="ts">
 	import { DropdownMenu as DropdownMenuPrimitive } from "bits-ui";
-	import { cn, type WithoutChildrenOrChild } from "$lib/utils.js";
+	import { cn } from '#lib/class-names';
+	import type { WithoutChildrenOrChild } from '#lib/component-props';
 	import DropdownMenuPortal from "./dropdown-menu-portal.svelte";
 	import type { ComponentProps } from "svelte";
 

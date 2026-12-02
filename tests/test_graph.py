@@ -15,7 +15,7 @@ from spice_monitor.store import runs as runs_store
 from spice_monitor.store.db import connect, init, init_sync
 from spice_monitor.store.models import ExecJob, GraphNodeRun, Org, Project
 
-from helpers import add, count
+from sync_store import add, count
 
 
 async def _db(tmp_path):

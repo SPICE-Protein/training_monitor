@@ -10,7 +10,7 @@
 		overlayOption, parallelOption, scatter3DOption, scatterOption, type Series
 	} from '#lib/charts';
 	import type { Media, Panel, Run } from '#lib/types';
-	import { ago, fmt, humanize } from '#lib/utils';
+	import { ago, fmt, humanize } from '#lib/format';
 
 	let {
 		panel,

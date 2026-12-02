@@ -9,7 +9,7 @@
 	import Label from '#lib/components/ui/label.svelte';
 	import Select from '#lib/components/ui/select.svelte';
 	import type { Artifact, Project } from '#lib/types';
-	import { ago } from '#lib/utils';
+	import { ago } from '#lib/format';
 	import { GitBranch, Package, Trash2, Upload } from 'lucide-svelte';
 
 	const KINDS = ['file', 'model', 'dataset', 'figure', 'checkpoint', 'report'];

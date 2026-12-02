@@ -9,7 +9,7 @@
 	import Input from '#lib/components/ui/input.svelte';
 	import Label from '#lib/components/ui/label.svelte';
 	import type { Panel, Project, Run } from '#lib/types';
-	import { copyText } from '#lib/utils';
+	import { copyText } from '#lib/clipboard';
 	import { ArrowLeft, Check, Copy, Download, Globe, Link2, Trash2 } from 'lucide-svelte';
 
 	type Snapshot = {

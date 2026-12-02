@@ -9,7 +9,7 @@ from spice_monitor.sources.spice import SpiceSource, launched_proteins
 from spice_monitor.store import db, metrics
 from spice_monitor.store.models import Metric, Run
 
-from helpers import first
+from sync_store import first
 
 
 def _build(tmp_path):

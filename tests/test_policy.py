@@ -11,7 +11,7 @@ from spice_monitor.server.app import create_app
 from spice_monitor.store.db import connect, init_sync
 from spice_monitor.store.models import ExecJob, Run, RunSession, User
 
-from helpers import add, run as run_async
+from sync_store import add, run as run_async
 
 PASSWORD = "correct horse battery"
 

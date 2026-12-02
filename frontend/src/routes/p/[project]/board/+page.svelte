@@ -9,7 +9,7 @@
 	import Select from '#lib/components/ui/select.svelte';
 	import Textarea from '#lib/components/ui/textarea.svelte';
 	import type { Project, Run, Task } from '#lib/types';
-	import { ago } from '#lib/utils';
+	import { ago } from '#lib/format';
 	import { Plus, Trash2 } from 'lucide-svelte';
 
 	const COLUMNS: { id: Task['status']; label: string }[] = [

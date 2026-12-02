@@ -12,7 +12,7 @@ from spice_monitor.server import app as app_module
 from spice_monitor.store import db
 from spice_monitor.store.models import ExecJob, Org, Project, Run
 
-from helpers import add, init_db
+from sync_store import add, init_db
 
 
 def _project(db_path, refill=None, config=None):
