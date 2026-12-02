@@ -268,8 +268,12 @@
 			<div class="min-w-0">
 				<div class="flex flex-wrap items-center gap-2">
 					<h1 class="text-xl font-semibold tracking-tight">{project.name}</h1>
-					<Badge tone="primary">{project.kind}</Badge>
-					<Badge>{project.config?.adapter || 'none'}</Badge>
+					{#if project.kind !== 'generic'}
+						<Badge tone="primary">{project.kind}</Badge>
+					{/if}
+					{#if project.config?.adapter && project.config.adapter !== 'none'}
+						<Badge>{project.config.adapter}</Badge>
+					{/if}
 					{#if run}<Badge tone={stateTone(run.state)}>{run.state}</Badge>{/if}
 				</div>
 				<p class="mt-1 max-w-2xl text-xs leading-relaxed text-muted-foreground">

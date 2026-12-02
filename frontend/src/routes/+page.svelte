@@ -292,8 +292,17 @@
 							{project.description || 'No description.'}
 						</p>
 						<div class="mt-3 flex flex-wrap items-center gap-1.5">
-							<Badge tone="info">{project.kind}</Badge>
-							<Badge>{project.config?.adapter || 'none'}</Badge>
+							{#if project.kind !== 'generic'}
+								<Badge tone="info">{project.kind}</Badge>
+							{/if}
+							{#if project.config?.adapter && project.config.adapter !== 'none'}
+								<Badge>{project.config.adapter}</Badge>
+							{/if}
+							{#if project.config?.source?.type === 'event-dir'}
+								<Badge tone="muted">TensorBoard logdir</Badge>
+							{:else if project.config?.source?.type === 'csv-dir'}
+								<Badge tone="muted">CSV directory</Badge>
+							{/if}
 							{#if project.config?.source?.build_dir}
 								<Badge tone="muted">watched dir</Badge>
 							{/if}

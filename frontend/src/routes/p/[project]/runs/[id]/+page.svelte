@@ -145,7 +145,15 @@
 				const { projects } = await api.get<{ projects: Project[] }>('/api/v1/projects');
 				project = projects.find((p) => p.slug === slug || p.id === slug) ?? null;
 				loadShares();
-				selected = keys.filter((k) => ['b_q_mean', 'site_q_mean', 'fit_best'].includes(k));
+				// Open on the loss curves, which every pipeline logs. A SPICE
+				// run keeps its own three, and anything else gets the first
+				// keys the run published.
+				selected = keys.filter((k) =>
+					['train/loss', 'val/loss', 'eval/loss', 'loss'].includes(k)
+				);
+				if (!selected.length) {
+					selected = keys.filter((k) => ['b_q_mean', 'site_q_mean', 'fit_best'].includes(k));
+				}
 				if (!selected.length) selected = keys.slice(0, 3);
 				await loadSeries();
 				const [tableList, notes, mediaOut, logOut, artifactOut] = await Promise.all([

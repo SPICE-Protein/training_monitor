@@ -218,7 +218,8 @@
 								<td class="px-3 py-2"><Badge tone="muted">{item.kind}</Badge></td>
 								<td class="px-3 py-2 font-mono text-[11px]">
 									{#if item.run_id}
-										<a class="hover:text-brand" href={`/p/${project?.slug}/runs/${item.run_id}`}>{item.run_id.slice(0, 8)}</a>
+										{@const producer = (item.links ?? []).find((link) => link.role === 'output')}
+										<a class="hover:text-brand" href={`/p/${project?.slug}/runs/${item.run_id}`}>{producer?.run_key ?? item.run_id.slice(0, 8)}</a>
 									{:else}
 										<span class="text-muted-foreground">—</span>
 									{/if}

@@ -33,6 +33,27 @@
 					: 'muted';
 	}
 
+	// The table shows whatever the runs actually publish instead of a fixed
+	// SPICE column set, so a project with other summary fields is readable.
+	const summaryKeys = $derived.by(() => {
+		const counts = new Map<string, number>();
+		for (const run of runs) {
+			for (const key of Object.keys(summaryOf(run))) {
+				if (key === 'state' || key === 'status') continue;
+				counts.set(key, (counts.get(key) ?? 0) + 1);
+			}
+		}
+		return [...counts.entries()]
+			.sort((a, b) => b[1] - a[1])
+			.slice(0, 5)
+			.map(([key]) => key);
+	});
+
+	const label = (key: string) =>
+		key
+			.replace(/[_\-.]+/g, ' ')
+			.replace(/\b\w/g, (char) => char.toUpperCase());
+
 	$effect(() => {
 		const slug = page.params.project;
 		(async () => {
@@ -71,11 +92,9 @@
 					<tr>
 						<th class="px-4 py-2.5 font-medium">Run</th>
 						<th class="px-3 py-2.5 font-medium">State</th>
-						<th class="px-3 py-2.5 font-medium">Episodes</th>
-						<th class="px-3 py-2.5 font-medium">Best Q</th>
-						<th class="px-3 py-2.5 font-medium">Last Q</th>
-						<th class="px-3 py-2.5 font-medium">Path-B</th>
-						<th class="px-3 py-2.5 font-medium">Adapter</th>
+						{#each summaryKeys as key (key)}
+							<th class="px-3 py-2.5 font-medium">{label(key)}</th>
+						{/each}
 						<th class="px-3 py-2.5 font-medium">Updated</th>
 						<th class="px-4 py-2.5"></th>
 					</tr>
@@ -86,21 +105,21 @@
 						<tr class="border-b border-border/40 last:border-0 hover:bg-muted/40">
 							<td class="px-4 py-2.5">
 								<a class="font-mono text-xs hover:text-brand" href={`/p/${project?.slug}/runs/${run.id}`}>{run.key}</a>
-								<p class="text-[10px] text-muted-foreground">{run.name}</p>
+								{#if run.name && run.name.toLowerCase() !== run.key.toLowerCase()}
+									<p class="text-[10px] text-muted-foreground">{run.name}</p>
+								{/if}
 							</td>
 							<td class="px-3 py-2.5"><Badge tone={tone(run.state)}>{run.state}</Badge></td>
-							<td class="px-3 py-2.5 tabular-nums">{fmt(s.episodes ?? 0)} / {fmt(s.max_episodes ?? '—')}</td>
-							<td class="px-3 py-2.5 tabular-nums">{fmt(s.best_q)}</td>
-							<td class="px-3 py-2.5 tabular-nums">{fmt(s.last_q)}</td>
-							<td class="px-3 py-2.5 tabular-nums">{fmt(s.pathb_n)}</td>
-							<td class="px-3 py-2.5 text-muted-foreground">{run.adapter || '—'}</td>
+							{#each summaryKeys as key (key)}
+								<td class="px-3 py-2.5 tabular-nums">{fmt(s[key])}</td>
+							{/each}
 							<td class="px-3 py-2.5 text-muted-foreground">{ago(run.updated_at)}</td>
 							<td class="px-4 py-2.5 text-right">
 								<Button variant="ghost" size="icon" href={`/p/${project?.slug}/runs/${run.id}`}><ChevronRight size={14} /></Button>
 							</td>
 						</tr>
 					{:else}
-						<tr><td class="px-4 py-8 text-center text-muted-foreground" colspan="9">No runs yet.</td></tr>
+						<tr><td class="px-4 py-8 text-center text-muted-foreground" colspan={5 + summaryKeys.length}>No runs yet.</td></tr>
 					{/each}
 				</tbody>
 			</table>
