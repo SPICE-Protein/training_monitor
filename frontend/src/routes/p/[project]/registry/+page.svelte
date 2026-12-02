@@ -1,0 +1,348 @@
+<script lang="ts">
+	import { page } from '$app/state';
+	import { api, apiErrorMessage } from '#lib/api';
+	import Badge from '#lib/components/ui/badge.svelte';
+	import Button from '#lib/components/ui/button.svelte';
+	import Card from '#lib/components/ui/card.svelte';
+	import Dialog from '#lib/components/ui/dialog.svelte';
+	import Input from '#lib/components/ui/input.svelte';
+	import Label from '#lib/components/ui/label.svelte';
+	import Select from '#lib/components/ui/select.svelte';
+	import type { Artifact, Project } from '#lib/types';
+	import { ago } from '#lib/utils';
+	import { GitBranch, Package, Trash2, Upload } from 'lucide-svelte';
+
+	const KINDS = ['file', 'model', 'dataset', 'figure', 'checkpoint', 'report'];
+
+	type Lineage = {
+		nodes: { id: string; type: string; label: string; version?: number; kind?: string; state?: string }[];
+		edges: { from: string; to: string; role: string }[];
+	};
+
+	let project = $state<Project | null>(null);
+	let items = $state<Artifact[]>([]);
+	let error = $state('');
+	let query = $state('');
+	let kindFilter = $state('');
+	let registerOpen = $state(false);
+	let lineageOpen = $state(false);
+	let lineage = $state<Lineage | null>(null);
+	let lineageTitle = $state('');
+	let aliasTarget = $state<Artifact | null>(null);
+	let aliasName = $state('');
+	let aliasOpen = $state(false);
+	let form = $state({ name: '', kind: 'file', uri: '', run: '', role: 'output' });
+	let file = $state<File | null>(null);
+	let busy = $state(false);
+
+	const filtered = $derived(
+		items.filter((item) => {
+			if (kindFilter && item.kind !== kindFilter) return false;
+			const q = query.trim().toLowerCase();
+			return !q || `${item.name} ${item.uri} ${item.run_id ?? ''}`.toLowerCase().includes(q);
+		})
+	);
+	const byName = $derived.by(() => {
+		const groups = new Map<string, Artifact[]>();
+		for (const item of filtered) groups.set(item.name, [...(groups.get(item.name) ?? []), item]);
+		return [...groups.entries()];
+	});
+
+	async function load() {
+		try {
+			const { projects } = await api.get<{ projects: Project[] }>('/api/v1/projects');
+			project = projects.find((p) => p.slug === page.params.project || p.id === page.params.project) ?? null;
+			if (!project) return;
+			items = (await api.get<{ artifacts: Artifact[] }>(`/api/v1/projects/${project.id}/artifacts`)).artifacts;
+			const focus = page.url.searchParams.get('focus');
+			const found = items.find((item) => item.id === focus);
+			if (found) await showLineage(found);
+		} catch (err) {
+			error = apiErrorMessage(err);
+		}
+	}
+
+	async function showLineage(item: Artifact) {
+		if (!project) return;
+		lineageTitle = `${item.name} v${item.version}`;
+		lineageOpen = true;
+		lineage = null;
+		try {
+			lineage = await api.get<Lineage>(
+				`/api/v1/projects/${project.id}/artifacts/${item.id}/lineage?depth=3`
+			);
+		} catch (err) {
+			error = apiErrorMessage(err);
+		}
+	}
+
+	const label = (id: string) => {
+		const node = lineage?.nodes.find((n) => n.id === id);
+		if (!node) return id;
+		return node.type === 'artifact' ? `${node.label} v${node.version}` : node.label;
+	};
+
+	async function submit() {
+		if (!project || !form.name.trim()) return;
+		busy = true;
+		error = '';
+		try {
+			const base = `/api/v1/projects/${project.id}/artifacts`;
+			if (file) {
+				const params = new URLSearchParams({
+					name: form.name, kind: form.kind, run: form.run, role: form.role
+				});
+				const res = await fetch(`${base}/upload?${params}`, {
+					method: 'POST',
+					credentials: 'same-origin',
+					headers: { 'Content-Type': file.type || 'application/octet-stream' },
+					body: file
+				});
+				if (!res.ok) {
+					const body = await res.json().catch(() => ({}));
+					throw new Error(body.detail || `${res.status} ${res.statusText}`);
+				}
+			} else {
+				await api.post(base, form);
+			}
+			registerOpen = false;
+			form = { name: '', kind: 'file', uri: '', run: '', role: 'output' };
+			file = null;
+			await load();
+		} catch (err) {
+			error = apiErrorMessage(err);
+		} finally {
+			busy = false;
+		}
+	}
+
+	async function remove(item: Artifact) {
+		if (!project) return;
+		await api.del(`/api/v1/projects/${project.id}/artifacts/${item.id}`);
+		items = items.filter((other) => other.id !== item.id);
+	}
+
+	async function addAlias() {
+		if (!project || !aliasTarget || !aliasName.trim()) return;
+		try {
+			await api.put(
+				`/api/v1/projects/${project.id}/artifacts/${aliasTarget.id}/aliases/${encodeURIComponent(aliasName.trim())}`,
+				{}
+			);
+			aliasTarget = null;
+			aliasName = '';
+			await load();
+		} catch (err) {
+			error = apiErrorMessage(err);
+		}
+	}
+
+	async function dropAlias(item: Artifact, alias: string) {
+		if (!project) return;
+		try {
+			await api.del(
+				`/api/v1/projects/${project.id}/artifacts/${item.id}/aliases/${encodeURIComponent(alias)}`
+			);
+			await load();
+		} catch (err) {
+			error = apiErrorMessage(err);
+		}
+	}
+
+	load();
+</script>
+
+<svelte:head><title>Registry · {project?.name ?? 'Project'}</title></svelte:head>
+
+<div class="mx-auto max-w-6xl px-3 py-4 sm:px-6 sm:py-6">
+	<header class="flex flex-wrap items-end justify-between gap-3">
+		<div>
+			<p class="text-xs text-muted-foreground">{project?.name}</p>
+			<h1 class="text-xl font-semibold tracking-tight">Registry</h1>
+			<p class="mt-1 text-xs text-muted-foreground">
+				Versioned inputs and outputs. A run that consumes and produces artifacts fills in the lineage graph.
+			</p>
+		</div>
+		<Button size="sm" onclick={() => (registerOpen = true)}><Upload size={13} /> Register</Button>
+	</header>
+
+	{#if error}<p class="mt-4 rounded-md border border-destructive/30 bg-destructive/10 px-3 py-2 text-xs text-destructive">{error}</p>{/if}
+
+	<div class="mt-4 flex flex-wrap items-center gap-2">
+		<Input bind:value={query} placeholder="filter by name" class="h-8 w-56" />
+		<Select bind:value={kindFilter} class="h-8 w-40">
+			<option value="">every kind</option>
+			{#each KINDS as kind (kind)}<option value={kind}>{kind}</option>{/each}
+		</Select>
+		<Badge tone="muted">{filtered.length} versions</Badge>
+	</div>
+
+	{#each byName as [name, versions] (name)}
+		<Card class="mt-3" title={name} description={`${versions.length} version${versions.length === 1 ? '' : 's'} · latest v${versions[0].version}`} padded={false}>
+			<div class="overflow-x-auto">
+				<table class="w-full text-left text-xs">
+					<thead class="border-b border-border text-[11px] text-muted-foreground">
+						<tr>
+							<th class="px-4 py-2 font-medium">Version</th>
+							<th class="px-3 py-2 font-medium">Aliases</th>
+							<th class="px-3 py-2 font-medium">Kind</th>
+							<th class="px-3 py-2 font-medium">Produced by</th>
+							<th class="px-3 py-2 font-medium">Used by</th>
+							<th class="px-3 py-2 font-medium">URI</th>
+							<th class="px-3 py-2 font-medium">Created</th>
+							<th class="px-4 py-2"></th>
+						</tr>
+					</thead>
+					<tbody>
+						{#each versions as item (item.id)}
+							<tr class="border-b border-border/40 last:border-0 hover:bg-muted/40">
+								<td class="px-4 py-2 font-mono">v{item.version}</td>
+								<td class="px-3 py-2">
+									<div class="flex flex-wrap items-center gap-1">
+										{#each item.aliases ?? [] as alias (alias)}
+											<button
+												type="button"
+												class="rounded border border-brand/40 bg-brand/10 px-1.5 py-0.5 font-mono text-[10px] text-brand hover:bg-brand/20"
+												title={`Remove alias ${alias}`}
+												onclick={() => dropAlias(item, alias)}
+											>{alias} ×</button>
+										{/each}
+										<button
+											type="button"
+											class="rounded px-1 py-0.5 text-muted-foreground hover:text-foreground"
+											title="Add an alias"
+											onclick={() => { aliasTarget = item; aliasName = ''; aliasOpen = true; }}
+										>+</button>
+									</div>
+								</td>
+								<td class="px-3 py-2"><Badge tone="muted">{item.kind}</Badge></td>
+								<td class="px-3 py-2 font-mono text-[11px]">
+									{#if item.run_id}
+										<a class="hover:text-brand" href={`/p/${project?.slug}/runs/${item.run_id}`}>{item.run_id.slice(0, 8)}</a>
+									{:else}
+										<span class="text-muted-foreground">—</span>
+									{/if}
+								</td>
+								<td class="px-3 py-2 font-mono text-[11px]">
+									{#each (item.links ?? []).filter((link) => link.role === 'input') as link (link.run_id)}
+										<a class="mr-2 hover:text-brand" href={`/p/${project?.slug}/runs/${link.run_id}`}>{link.run_key ?? link.run_id.slice(0, 8)}</a>
+									{:else}
+										<span class="text-muted-foreground">—</span>
+									{/each}
+								</td>
+								<td class="max-w-56 truncate px-3 py-2 font-mono text-[10px] text-muted-foreground" title={item.uri}>{item.uri || '—'}</td>
+								<td class="px-3 py-2 text-muted-foreground">{ago(item.created_at)}</td>
+								<td class="px-4 py-2">
+									<div class="flex justify-end gap-1">
+										<Button variant="ghost" size="icon" title="Lineage" onclick={() => showLineage(item)}><GitBranch size={13} /></Button>
+										<Button variant="ghost" size="icon" title="Delete" onclick={() => remove(item)}><Trash2 size={13} /></Button>
+									</div>
+								</td>
+							</tr>
+						{/each}
+					</tbody>
+				</table>
+			</div>
+		</Card>
+	{:else}
+		<Card class="mt-3">
+			<div class="flex items-center gap-2 py-6 text-xs text-muted-foreground">
+				<Package size={15} /> No artifacts yet. Register one, or upload a file from a finished run.
+			</div>
+		</Card>
+	{/each}
+</div>
+
+<Dialog bind:open={registerOpen} title="Register an artifact" description="Versions count up per name. Point at a URI, or upload the bytes to this server.">
+	<div class="space-y-2">
+		<div>
+			<Label for="aname">Name</Label>
+			<Input id="aname" bind:value={form.name} placeholder="encoder" />
+		</div>
+		<div class="grid grid-cols-2 gap-2">
+			<div>
+				<Label for="akind">Kind</Label>
+				<Select id="akind" bind:value={form.kind}>
+					{#each KINDS as kind (kind)}<option value={kind}>{kind}</option>{/each}
+				</Select>
+			</div>
+			<div>
+				<Label for="arole">This run's role</Label>
+				<Select id="arole" bind:value={form.role}>
+					<option value="output">produced it</option>
+					<option value="input">consumed it</option>
+				</Select>
+			</div>
+		</div>
+		<div>
+			<Label for="arun">Run key or id (optional)</Label>
+			<Input id="arun" bind:value={form.run} placeholder="entry12" />
+		</div>
+		<div>
+			<Label for="auri">URI</Label>
+			<Input id="auri" bind:value={form.uri} placeholder="s3://bucket/path.pt" />
+		</div>
+		<div>
+			<Label for="afile">Or upload a file</Label>
+			<input
+				id="afile"
+				type="file"
+				class="mt-1 block w-full text-xs text-muted-foreground file:mr-2 file:rounded-md file:border file:border-border file:bg-muted file:px-2 file:py-1 file:text-xs"
+				onchange={(e) => (file = (e.target as HTMLInputElement).files?.[0] ?? null)}
+			/>
+		</div>
+	</div>
+	<footer class="mt-4 flex justify-end gap-2">
+		<Button variant="ghost" onclick={() => (registerOpen = false)}>Cancel</Button>
+		<Button onclick={submit} disabled={busy || !form.name.trim()}>{busy ? 'Saving…' : 'Register'}</Button>
+	</footer>
+</Dialog>
+
+<Dialog
+	bind:open={aliasOpen}
+	title={aliasTarget ? `Alias ${aliasTarget.name} v${aliasTarget.version}` : 'Alias'}
+	description="An alias follows one version, like best or prod. Setting it again on another version moves the label."
+>
+	<div>
+		<Label for="aliasname">Alias</Label>
+		<Input id="aliasname" bind:value={aliasName} placeholder="best" />
+	</div>
+	<footer class="mt-4 flex justify-end gap-2">
+		<Button variant="ghost" onclick={() => (aliasOpen = false)}>Cancel</Button>
+		<Button onclick={addAlias} disabled={!aliasName.trim()}>Set alias</Button>
+	</footer>
+</Dialog>
+
+<Dialog bind:open={lineageOpen} title={`Lineage · ${lineageTitle}`} description="Runs point at what they produced; inputs point into the run that consumed them." wide>
+	{#if lineage}
+		<div class="grid gap-4 sm:grid-cols-2">
+			<div>
+				<p class="mb-1.5 text-[10px] font-semibold uppercase tracking-wide text-muted-foreground">Nodes</p>
+				<div class="max-h-72 space-y-0.5 overflow-y-auto">
+					{#each lineage.nodes as node (node.id)}
+						<div class="flex items-center gap-2 rounded px-1 py-1 text-xs">
+							<span class="h-1.5 w-1.5 rounded-full" class:bg-brand={node.type === 'artifact'} class:bg-success={node.type === 'run'}></span>
+							<span class="truncate font-mono">{node.type === 'artifact' ? `${node.label} v${node.version}` : node.label}</span>
+							<span class="ml-auto text-[10px] text-muted-foreground">{node.type === 'run' ? node.state : node.kind}</span>
+						</div>
+					{/each}
+				</div>
+			</div>
+			<div>
+				<p class="mb-1.5 text-[10px] font-semibold uppercase tracking-wide text-muted-foreground">Edges</p>
+				<div class="max-h-72 space-y-0.5 overflow-y-auto font-mono text-[11px]">
+					{#each lineage.edges as edge (edge.from + edge.to + edge.role)}
+						<p class="truncate rounded px-1 py-0.5 hover:bg-muted/40">
+							{label(edge.from)} <span class="text-muted-foreground">→</span> {label(edge.to)}
+							<span class="text-[10px] text-muted-foreground"> ({edge.role})</span>
+						</p>
+					{:else}
+						<p class="px-1 text-muted-foreground">No links recorded.</p>
+					{/each}
+				</div>
+			</div>
+		</div>
+	{:else}
+		<p class="text-xs text-muted-foreground">Walking the graph…</p>
+	{/if}
+</Dialog>

@@ -1,0 +1,177 @@
+# HTTP API
+
+All routes live under `/api/v1` unless noted. Authentication is a session cookie or `Authorization: Bearer <token>`. A token carries `read`, `write`, `ingest` and/or `exec` scopes and can be bound to one project.
+
+Mutations must send `Content-Type: application/json` or a Bearer token; a form post is rejected with 415. Media upload is a raw body, so it always rides a Bearer token. Artifact upload is the one raw-body path a session cookie may use; it skips only the content-type check, not the permission check, and `SameSite=Lax` keeps a cross-site form from carrying the cookie.
+
+A request the caller may not see returns 404 rather than 403.
+
+## Auth
+
+```text
+POST /api/v1/auth/login | /register | /logout
+GET/PATCH /auth/me
+GET  /api/v1/auth/oidc/status | /oidc/start | /oidc/callback
+GET  /api/v1/auth/tokens
+POST /auth/tokens
+DELETE /auth/tokens/{id}
+```
+
+## Administration
+
+```text
+GET  /api/v1/admin/invites
+POST /admin/invites
+DELETE /admin/invites/{id}
+GET  /api/v1/admin/users
+GET  /api/v1/admin/audit                     administrator trail; filter by action or user
+GET  /api/v1/admin/adapters
+POST /admin/adapters
+DELETE /admin/adapters/{name}
+GET  /api/v1/admin/ssh
+POST /admin/ssh/rotate
+POST /admin/ssh/test
+GET  /api/v1/admin/alerts
+POST /admin/alerts
+PUT/DELETE /admin/alerts/{id}
+POST /api/v1/admin/alerts/{id}/test
+GET/PUT /api/v1/admin/smtp
+POST /admin/smtp/test
+```
+
+## Organisations and projects
+
+```text
+GET  /api/v1/orgs
+POST /orgs
+PATCH /orgs/{id}
+      /orgs/{id}/members
+GET  /api/v1/projects
+POST /projects
+GET/PATCH/DELETE /projects/{pid}
+GET  /api/v1/projects/{pid}/runs
+POST /projects/{pid}/runs
+GET/POST /projects/{pid}/tasks
+PATCH/DELETE /projects/{pid}/tasks/{id}
+```
+
+## Runs and ingest
+
+```text
+POST /api/v1/projects/{pid}/ingest/metrics | /ingest/heartbeat | /ingest/media
+GET  /api/v1/runs/{rid}
+GET  /runs/{rid}/metrics | /tables | /tables/{kind} | /media | /annotations
+GET/POST /api/v1/runs/{rid}/shares           read grants
+DELETE /shares/{user_id}
+GET  /api/v1/runs/{rid}/artifacts            inputs and outputs recorded for the run
+GET  /api/v1/projects/{pid}/series           several runs at once, for the compare view
+GET  /api/v1/media/{id}
+GET  /api/v1/projects/{pid}/logs
+```
+
+`GET /runs/{rid}/metrics` takes `keys` and `max_points`. The server caps
+`max_points` at 4000 and returns at most 16 series; without `keys` it uses the
+first 16 metric names.
+
+## Artifacts, aliases and datasets
+
+```text
+GET/POST /api/v1/projects/{pid}/artifacts    versions; /upload takes raw bytes
+GET  /api/v1/projects/{pid}/artifacts/{aid}/lineage
+POST/DELETE /projects/{pid}/artifacts/{aid}/links
+PUT/DELETE /projects/{pid}/artifacts/{aid}/aliases/{alias}
+GET  /api/v1/projects/{pid}/aliases/{name}/{alias}   resolves a moving label
+
+GET/POST /api/v1/projects/{pid}/datasets
+GET/DELETE /datasets/{did}
+POST /projects/{pid}/datasets/{did}/versions
+GET  .../versions/{version}
+GET  /projects/{pid}/datasets/{did}/diff?old=&new=
+```
+
+## Placement, policy and execution
+
+```text
+GET  /api/v1/projects/{pid}/placements       ranked execution candidates
+POST /projects/{pid}/placements/choose
+GET  /api/v1/projects/{pid}/policy
+POST /projects/{pid}/policy/admit
+GET  /api/v1/exec/adapters
+GET  /api/v1/projects/{pid}/exec/jobs
+POST /exec/jobs
+```
+
+## Sweeps
+
+```text
+GET/POST /api/v1/projects/{pid}/sweeps
+GET/DELETE /sweeps/{sid}
+POST /api/v1/sweeps/{sid}/claim
+POST /sweeps/{sid}/trials/{tid}
+POST /api/v1/sweeps/{sid}/next               bayes only: append one trial
+POST /api/v1/sweeps/{sid}/trials/{tid}/launch
+```
+
+## Imports
+
+```text
+POST /api/v1/projects/{pid}/import/tensorboard | /import/mlflow | /import/wandb | /import/swanlab
+```
+
+## LLM traces and evaluations
+
+```text
+POST /api/v1/projects/{pid}/llm/spans
+GET  /api/v1/projects/{pid}/llm/traces
+GET  /llm/traces/{trace_id}
+POST /api/v1/projects/{pid}/llm/traces/{trace_id}/scores | /judge
+GET/POST /api/v1/projects/{pid}/llm/eval-sets
+GET/DELETE /api/v1/llm/eval-sets/{sid}
+POST /api/v1/llm/eval-sets/{sid}/runs
+```
+
+## Flows and run DAGs
+
+```text
+GET  /api/v1/flows/nodes
+GET/POST /projects/{pid}/flows
+GET/PUT/DELETE /projects/{pid}/flows/{id}
+POST /flows/{id}/dry-run
+GET  /api/v1/flow-runs/{run_id}
+POST /flow-runs/{run_id}/replay
+
+GET  /api/v1/graphs/nodes
+GET/POST /projects/{pid}/graphs
+GET/PUT/DELETE /projects/{pid}/graphs/{gid}
+POST /projects/{pid}/graphs/{gid}/run
+GET  /projects/{pid}/graph-runs
+GET  /graph-runs/{id}
+POST /graph-runs/{id}/actions                 cancel | resume
+```
+
+## Panels, layouts and reports
+
+```text
+GET  /api/v1/panels
+GET  /panels/presets
+GET/PUT /projects/{pid}/layouts/{name}
+GET  /api/v1/projects/{pid}/notifications
+POST /notifications/test
+GET  /api/v1/alerts/channels
+GET  /alerts/configured
+
+GET/POST /api/v1/projects/{pid}/reports
+GET/PUT/DELETE /reports/{rid}
+GET  /projects/{pid}/reports/{rid}/preview
+GET  /projects/{pid}/reports/{rid}/export     standalone HTML, offline
+POST /projects/{pid}/reports/{rid}/publish | /unpublish
+GET  /api/v1/public/reports/{token}           anonymous, snapshot only
+GET  /api/v1/public/reports/{token}/export
+GET  /api/v1/public/reports/{token}/media/{id}
+```
+
+## SCIM
+
+```text
+/scim/v2/Users | /Groups                      bearer SPICE_SCIM_TOKEN, not /api/v1
+```

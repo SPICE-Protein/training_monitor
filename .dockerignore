@@ -1,0 +1,17 @@
+.git
+.github
+.venv
+.pytest_cache
+**/__pycache__
+**/*.py[cod]
+*.egg-info
+build
+var
+.spice_spool
+.DS_Store
+frontend/node_modules
+frontend/.svelte-kit
+frontend/build
+docs
+tests
+tools

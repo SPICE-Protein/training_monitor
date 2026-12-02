@@ -1,0 +1,111 @@
+@import 'tailwindcss';
+
+@theme {
+	/* shadcn preset b3DqcwE1ke (base-sera, neutral theme, blue primary,
+	   JetBrains Mono, square radius). values are the preset's dark set. */
+	--color-background: oklch(0.145 0 0);
+	--color-foreground: oklch(0.985 0 0);
+	--color-card: oklch(0.205 0 0);
+	--color-card-foreground: oklch(0.985 0 0);
+	--color-muted: oklch(0.269 0 0);
+	--color-muted-foreground: oklch(0.708 0 0);
+	--color-border: oklch(1 0 0 / 10%);
+	--color-input: oklch(1 0 0 / 15%);
+	--color-primary: oklch(0.443 0.11 240.79);
+	--color-primary-foreground: oklch(0.977 0.013 236.62);
+	/* The preset's sidebar-primary: the primary readable as text on the dark
+	   page, which --primary is not (it is a fill colour). */
+	--color-brand: oklch(0.685 0.169 237.323);
+	--color-secondary: oklch(0.274 0.006 286.033);
+	--color-secondary-foreground: oklch(0.985 0 0);
+	--color-accent: oklch(0.269 0 0);
+	--color-accent-foreground: oklch(0.985 0 0);
+	--color-destructive: oklch(0.704 0.191 22.216);
+	--color-ring: oklch(0.556 0 0);
+	/* Sidebar surfaces, from the same preset. */
+	--color-sidebar: oklch(0.205 0 0);
+	--color-sidebar-foreground: oklch(0.985 0 0);
+	--color-sidebar-primary: oklch(0.685 0.169 237.323);
+	--color-sidebar-primary-foreground: oklch(0.293 0.066 243.157);
+	--color-sidebar-accent: oklch(0.269 0 0);
+	--color-sidebar-accent-foreground: oklch(0.985 0 0);
+	--color-sidebar-border: oklch(1 0 0 / 10%);
+	--color-sidebar-ring: oklch(0.556 0 0);
+	--color-success: oklch(0.765 0.152 163.223);
+	--color-warning: oklch(0.828 0.145 84.07);
+	--radius-sm: 0;
+	--radius-md: 0;
+	--radius-lg: 0;
+	--radius-xl: 0;
+	--font-sans: 'JetBrains Mono', ui-monospace, 'SF Mono', Menlo, monospace;
+	--font-mono: 'JetBrains Mono', ui-monospace, 'SF Mono', Menlo, monospace;
+	--font-heading: var(--font-mono);
+}
+
+html,
+body {
+	height: 100%;
+}
+
+/* Native pickers and scrollbars follow the page, not the OS setting. */
+:root {
+	color-scheme: dark;
+}
+
+body {
+	background-color: var(--color-background);
+	color: var(--color-foreground);
+	font-family: var(--font-sans);
+	-webkit-font-smoothing: antialiased;
+}
+
+::selection {
+	background: color-mix(in oklab, var(--color-brand) 30%, transparent);
+}
+
+* {
+	scrollbar-width: thin;
+	scrollbar-color: #3a3a3a transparent;
+}
+
+input,
+select,
+textarea,
+button {
+	font: inherit;
+}
+
+/* A select has no arrow once appearance is reset, so draw one. */
+select {
+	background-image:
+		linear-gradient(45deg, transparent 50%, #a1a1a1 50%),
+		linear-gradient(135deg, #a1a1a1 50%, transparent 50%);
+	background-position:
+		calc(100% - 16px) 50%,
+		calc(100% - 11px) 50%;
+	background-size: 5px 5px, 5px 5px;
+	background-repeat: no-repeat;
+	padding-right: 2rem;
+}
+
+/* Svelte Flow ships its own stylesheet; these are the colour hooks. */
+.svelte-flow {
+	--xy-background-color: var(--color-background);
+	--xy-background-pattern-dots-color: #2e2e2e;
+	--xy-edge-stroke: #6b6b6b;
+	--xy-edge-stroke-selected: var(--color-brand);
+	--xy-connectionline-stroke: var(--color-brand);
+	--xy-handle-background-color: #0a0a0a;
+	--xy-handle-border-color: #8a8a8a;
+	--xy-selection-background-color: color-mix(in oklab, var(--color-brand) 12%, transparent);
+	--xy-selection-border: 1px dashed var(--color-brand);
+	--xy-minimap-background-color: #171717;
+	--xy-controls-button-background-color: #171717;
+	--xy-controls-button-background-color-hover: #262626;
+	--xy-controls-button-color: #e5e5e5;
+	--xy-controls-button-border-color: #2e2e2e;
+}
+
+.svelte-flow__node {
+	font-family: var(--font-sans);
+}

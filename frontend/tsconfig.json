@@ -1,0 +1,30 @@
+{
+	"extends": "$app/tsconfig",
+	"compilerOptions": {
+		"allowJs": true,
+		"checkJs": false,
+		"strict": true,
+		"moduleResolution": "bundler",
+		"noEmit": true,
+		"types": [
+			"$app/types",
+			"node"
+		],
+		"paths": {
+			"#lib/*": [
+				"./src/lib/*"
+			],
+			"$lib/*": [
+				"./src/lib/*"
+			]
+		}
+	},
+	"include": [
+		"src",
+		"test",
+		"*"
+	],
+	"exclude": [
+		"src/service-worker"
+	]
+}

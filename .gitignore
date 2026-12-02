@@ -1,0 +1,13 @@
+__pycache__/
+*.py[cod]
+.DS_Store
+.pytest_cache/
+.venv/
+build/
+var/
+*.egg-info/
+.spice_spool/
+
+frontend/node_modules/
+frontend/.svelte-kit/
+frontend/build/

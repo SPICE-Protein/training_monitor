@@ -1,0 +1,400 @@
+﻿<script lang="ts">
+	import { page } from '$app/state';
+	import Chart from '#lib/components/Chart.svelte';
+	import Badge from '#lib/components/ui/badge.svelte';
+	import Button from '#lib/components/ui/button.svelte';
+	import Card from '#lib/components/ui/card.svelte';
+	import Dialog from '#lib/components/ui/dialog.svelte';
+	import Input from '#lib/components/ui/input.svelte';
+	import Label from '#lib/components/ui/label.svelte';
+	import Tabs from '#lib/components/ui/tabs.svelte';
+	import MediaThumb from '#lib/panels/MediaThumb.svelte';
+	import MeshViewer from '#lib/panels/MeshViewer.svelte';
+	import MolViewer from '#lib/panels/MolViewer.svelte';
+	import { lineOption } from '#lib/charts';
+	import { isMesh, isMolecule, meshFormat, moleculeFormat } from '#lib/media';
+	import { api, apiErrorMessage } from '#lib/api';
+	import type { Artifact, Media, Project, Run } from '#lib/types';
+	import { ago, fmt, humanize } from '#lib/utils';
+	import { ArrowLeft, Share2, Trash2 } from 'lucide-svelte';
+
+	let project = $state<Project | null>(null);
+	let run = $state<Run | null>(null);
+	let keys = $state<string[]>([]);
+	let selected = $state<string[]>([]);
+	let series = $state<Record<string, [number, number | null][]>>({});
+	let tables = $state<Record<string, { header: string[]; rows: string[][] }>>({});
+	let annotations = $state<any[]>([]);
+	let mediaItems = $state<Media[]>([]);
+	const mediaByKey = $derived.by(() => {
+		const out: Record<string, Media[]> = {};
+		for (const item of mediaItems) (out[item.key] ??= []).push(item);
+		return out;
+	});
+	let tableKinds = $state<string[]>([]);
+	let logs = $state('');
+	let artifacts = $state<{ inputs: Artifact[]; outputs: Artifact[] }>({ inputs: [], outputs: [] });
+	let tab = $state('series');
+	let error = $state('');
+	let loading = $state(true);
+	let canShare = $state(false);
+	let shareOpen = $state(false);
+	let shareEmail = $state('');
+	let shares = $state<{ user_id: string; email: string; name: string }[]>([]);
+	let shareBusy = $state(false);
+	let shareError = $state('');
+
+	async function loadShares() {
+		if (!run) return;
+		try {
+			shares = (await api.get<{ shares: typeof shares }>(`/api/v1/runs/${run.id}/shares`)).shares;
+			canShare = true;
+		} catch {
+			canShare = false;
+		}
+	}
+
+	async function addShare() {
+		if (!run || !shareEmail.trim()) return;
+		shareBusy = true;
+		shareError = '';
+		try {
+			await api.post(`/api/v1/runs/${run.id}/shares`, { email: shareEmail.trim() });
+			shareEmail = '';
+			await loadShares();
+		} catch (err) {
+			shareError = apiErrorMessage(err);
+		} finally {
+			shareBusy = false;
+		}
+	}
+
+	async function removeShare(userId: string) {
+		if (!run) return;
+		shareBusy = true;
+		try {
+			await api.del(`/api/v1/runs/${run.id}/shares/${userId}`);
+			await loadShares();
+		} catch (err) {
+			shareError = apiErrorMessage(err);
+		} finally {
+			shareBusy = false;
+		}
+	}
+
+	const summary = $derived.by(() => {
+		if (!run) return {};
+		if (typeof run.summary === 'string') {
+			try {
+				return JSON.parse(run.summary || '{}');
+			} catch {
+				return {};
+			}
+		}
+		return run.summary ?? {};
+	});
+
+	const tableLabel = (kind: string) =>
+		kind === 'pathb' ? 'Path-B' : humanize(kind);
+
+	/** A logged 3D asset previews in the viewer its media type names. */
+	const viewerFor = (mime: string): 'mesh' | 'molecule' | null =>
+		isMesh(mime) ? 'mesh' : isMolecule(mime) ? 'molecule' : null;
+
+	const statCards = $derived.by(() => {
+		const s = summary;
+		const q = ['best_q', 'last_q'].filter((k) => s[k] !== undefined);
+		if (q.length) {
+			const cards = q.map((k) => ({ label: humanize(k), value: fmt(s[k]) }));
+			cards.push({ label: 'Episodes', value: `${fmt(s.episodes ?? 0)}/${fmt(s.max_episodes ?? '—')}` });
+			if (s.pathb_n !== undefined) cards.push({ label: 'Path-B', value: fmt(s.pathb_n) });
+			return cards;
+		}
+		// Any other pipeline: show the summary the run actually published.
+		return Object.entries(s)
+			.filter(([k, v]) => k !== 'status' && k !== 'state' && (typeof v === 'number' || typeof v === 'string'))
+			.slice(0, 4)
+			.map(([k, v]) => ({ label: humanize(k), value: fmt(v) }));
+	});
+
+	async function loadSeries() {
+		if (!run) return;
+		if (!selected.length) {
+			series = {};
+			return;
+		}
+		const out = await api.get<{ series: typeof series }>(
+			`/api/v1/runs/${run.id}/metrics?keys=${encodeURIComponent(selected.join(','))}`
+		);
+		series = out.series;
+	}
+
+	function toggle(key: string) {
+		selected = selected.includes(key) ? selected.filter((k) => k !== key) : [...selected, key];
+		loadSeries();
+	}
+
+	$effect(() => {
+		const slug = page.params.project;
+		const id = page.params.id;
+		(async () => {
+			try {
+				const out = await api.get<{ run: Run; keys: string[] }>(`/api/v1/runs/${id}`);
+				run = out.run;
+				keys = out.keys;
+				const { projects } = await api.get<{ projects: Project[] }>('/api/v1/projects');
+				project = projects.find((p) => p.slug === slug || p.id === slug) ?? null;
+				loadShares();
+				selected = keys.filter((k) => ['b_q_mean', 'site_q_mean', 'fit_best'].includes(k));
+				if (!selected.length) selected = keys.slice(0, 3);
+				await loadSeries();
+				const [tableList, notes, mediaOut, logOut, artifactOut] = await Promise.all([
+					api.get<{ tables: { kind: string }[] }>(`/api/v1/runs/${id}/tables`),
+					api.get<{ annotations: any[] }>(`/api/v1/runs/${id}/annotations`),
+					api.get<{ media: Media[] }>(`/api/v1/runs/${id}/media?limit=100`),
+					api.get<{ text: string }>(`/api/v1/projects/${out.run.project_id}/logs?name=train&tag=${encodeURIComponent(out.run.key)}&lines=300`).catch(() => ({ text: '' })),
+					api.get<{ inputs: Artifact[]; outputs: Artifact[] }>(`/api/v1/runs/${id}/artifacts`).catch(() => ({ inputs: [], outputs: [] }))
+				]);
+				tableKinds = tableList.tables.map((t) => t.kind);
+				const loaded = await Promise.all(
+					tableKinds.map(async (kind) => [kind, await api.get(`/api/v1/runs/${id}/tables/${kind}`)] as const)
+				);
+				tables = Object.fromEntries(loaded);
+				annotations = notes.annotations;
+				mediaItems = mediaOut.media;
+				logs = logOut.text;
+				artifacts = { inputs: artifactOut.inputs, outputs: artifactOut.outputs };
+			} catch (err) {
+				error = apiErrorMessage(err);
+			} finally {
+				loading = false;
+			}
+		})();
+	});
+</script>
+
+<svelte:head><title>{run?.key ?? 'Run'} · SPICE Monitor</title></svelte:head>
+
+<div class="mx-auto max-w-6xl px-3 py-4 sm:px-6 sm:py-6">
+	{#if project}
+		<a href={`/p/${project.slug}/runs`} class="inline-flex items-center gap-1 text-xs text-muted-foreground hover:text-foreground">
+			<ArrowLeft size={13} /> All runs
+		</a>
+	{:else}
+		<p class="inline-flex items-center gap-1 text-xs text-muted-foreground">Shared run</p>
+	{/if}
+
+	{#if loading}
+		<p class="mt-4 text-sm text-muted-foreground">Loading run…</p>
+	{:else if run}
+		<header class="mt-3 flex flex-wrap items-start justify-between gap-3">
+			<div>
+				<div class="flex items-center gap-2">
+					<h1 class="font-mono text-xl font-semibold">{run.key}</h1>
+					<Badge tone={run.state === 'done' ? 'success' : run.state === 'failed' ? 'danger' : 'warning'}>{run.state}</Badge>
+					{#if run.adapter}<Badge>{run.adapter}</Badge>{/if}
+				</div>
+				<p class="mt-1 text-xs text-muted-foreground">
+					Updated {ago(run.updated_at)} · {keys.length} metric keys recorded
+				</p>
+			</div>
+			<div class="flex flex-wrap items-start gap-2">
+				{#if canShare}
+					<Button variant="outline" size="sm" onclick={() => (shareOpen = true)}>
+						<Share2 size={13} /> Share
+					</Button>
+				{/if}
+				{#each statCards as stat (stat.label)}
+					<div class="rounded-md border border-border bg-card px-3 py-1.5">
+						<p class="text-[10px] uppercase tracking-wide text-muted-foreground">{stat.label}</p>
+						<p class="text-sm font-semibold tabular-nums">{stat.value}</p>
+					</div>
+				{/each}
+			</div>
+		</header>
+
+		{#if error}<p class="mt-3 text-xs text-destructive">{error}</p>{/if}
+
+		<div class="mt-4">
+			<Tabs
+				bind:value={tab}
+				tabs={[
+					{ value: 'series', label: 'Series' },
+					...tableKinds.map((kind) => ({
+						value: `table:${kind}`,
+						label: `${tableLabel(kind)} (${tables[kind]?.rows.length ?? 0})`
+					})),
+					{ value: 'media', label: `Media (${mediaItems.length})` },
+					{ value: 'log', label: 'Log' },
+					{ value: 'notes', label: `Annotations (${annotations.length})` }
+				]}
+			/>
+		</div>
+
+		{#if tab === 'series'}
+			<div class="mt-4 grid gap-3 lg:grid-cols-[220px_1fr]">
+				<Card title="Metrics" padded={false}>
+					<div class="max-h-[420px] overflow-y-auto p-2">
+						{#each keys as key (key)}
+							<button
+								type="button"
+								onclick={() => toggle(key)}
+								class="flex w-full items-center gap-2 rounded px-2 py-1 text-left font-mono text-[11px] {selected.includes(key) ? 'text-brand' : 'text-muted-foreground hover:text-foreground'}"
+							>
+								<span class="h-1.5 w-1.5 rounded-full {selected.includes(key) ? 'bg-brand' : 'bg-border'}"></span>
+								{key}
+							</button>
+						{:else}
+							<p class="px-2 py-3 text-xs text-muted-foreground">No metrics.</p>
+						{/each}
+					</div>
+				</Card>
+				<Card
+					title={selected.length ? selected.join(' · ') : 'Pick a metric'}
+					description="Step on the x axis; a re-run step appears as a repeated x with a gap when its value is missing."
+					padded={false}
+				>
+					<div class="p-2">
+						<Chart option={lineOption(selected, series)} height={430} />
+					</div>
+				</Card>
+			</div>
+		{:else if tab.startsWith('table:')}
+			{@const kind = tab.slice('table:'.length)}
+			{@const table = tables[kind] ?? { header: [], rows: [] }}
+			<Card class="mt-4" padded={false}>
+				<div class="max-h-[520px] overflow-auto">
+					<table class="w-full text-left text-[11px]">
+						<thead class="sticky top-0 bg-card text-muted-foreground">
+							<tr>{#each table.header as h (h)}<th class="px-3 py-2 font-medium">{h}</th>{/each}</tr>
+						</thead>
+						<tbody>
+							{#each table.rows as row, i (i)}
+								<tr class="border-t border-border/40 hover:bg-muted/40">
+									{#each row as cell, j (j)}<td class="px-3 py-1.5 font-mono">{cell}</td>{/each}
+								</tr>
+							{:else}
+								<tr><td class="px-3 py-6 text-muted-foreground" colspan={Math.max(table.header.length, 1)}>No rows in the “{kind}” table.</td></tr>
+							{/each}
+						</tbody>
+					</table>
+				</div>
+			</Card>
+		{:else if tab === 'media'}
+			<Card class="mt-4" padded={false}>
+				<div class="space-y-4 p-4">
+					{#each Object.entries(mediaByKey) as [key, items] (key)}
+						<div>
+							<p class="mb-2 font-mono text-[11px] text-muted-foreground">{key} · {items.length}</p>
+							<div class="grid grid-cols-2 gap-3 md:grid-cols-4">
+								{#each items as item (item.id)}
+									<figure class="rounded-md border border-border/60 bg-background/50 p-1.5">
+										{#if item.mime.startsWith('image/') || item.mime.startsWith('video/') || item.mime.startsWith('audio/') || item.mime === 'text/html'}
+											<MediaThumb
+												mime={item.mime}
+												url={`/api/v1/media/${item.id}`}
+												label={`${item.key} at step ${item.step}`}
+												height={144}
+											/>
+										{:else if viewerFor(item.mime) === 'mesh'}
+											<MeshViewer url={`/api/v1/media/${item.id}`} format={meshFormat(item.mime)} height={144} />
+										{:else if viewerFor(item.mime) === 'molecule'}
+											<MolViewer url={`/api/v1/media/${item.id}`} format={moleculeFormat(item.mime)} height={144} />
+										{:else}
+											<a class="grid h-36 place-items-center break-all p-2 text-center text-[10px] text-muted-foreground hover:text-brand" href={`/api/v1/media/${item.id}`}>
+												{item.mime} · {Math.round(item.size / 1024)} kB
+											</a>
+										{/if}
+										<figcaption class="mt-1 flex items-baseline justify-between gap-1 px-0.5 font-mono text-[10px] text-muted-foreground">
+											<span>step {fmt(item.step)}</span>
+											<span>{ago(item.created_at)}</span>
+										</figcaption>
+									</figure>
+								{/each}
+							</div>
+						</div>
+					{:else}
+						<p class="py-6 text-center text-xs text-muted-foreground">
+							No media. Any trainer can upload figures with <code class="font-mono">run.log_image("figure", "ep12.png", step=12)</code>.
+						</p>
+					{/each}
+				</div>
+			</Card>
+		{:else if tab === 'log'}
+			<Card class="mt-4" padded={false}>
+				<pre class="max-h-[560px] overflow-auto whitespace-pre-wrap p-4 font-mono text-[11px] leading-relaxed text-muted-foreground">{logs || 'No log file for this run yet.'}</pre>
+			</Card>
+		{:else}
+			<Card class="mt-4" padded={false}>
+				<div class="divide-y divide-border/40">
+					{#each annotations as note (note.id)}
+						<div class="px-4 py-2.5">
+							<p class="text-xs">{note.text}</p>
+							<p class="mt-1 text-[10px] text-muted-foreground">{note.kind} · {ago(note.created_at)}{note.step !== null ? ` · ep ${note.step}` : ''}</p>
+						</div>
+					{:else}
+						<p class="px-4 py-6 text-xs text-muted-foreground">No annotations. Flows can add them with an annotate action.</p>
+					{/each}
+				</div>
+			</Card>
+		{/if}
+
+		{#if artifacts.inputs.length || artifacts.outputs.length}
+			<Card class="mt-4" title="Artifacts" description="Registry versions this run consumed and produced.">
+				<div class="grid gap-4 sm:grid-cols-2">
+					<div>
+						<p class="mb-1.5 text-[10px] font-semibold uppercase tracking-wide text-muted-foreground">Inputs</p>
+						{#each artifacts.inputs as item (item.id)}
+							<a class="flex items-baseline justify-between gap-2 rounded px-1 py-1 text-xs hover:bg-muted/50" href={`/p/${project?.slug}/registry?focus=${item.id}`}>
+								<span class="font-mono">{item.name}<span class="text-muted-foreground"> v{item.version}</span></span>
+								<span class="text-[10px] text-muted-foreground">{item.kind}</span>
+							</a>
+						{:else}
+							<p class="px-1 text-[11px] text-muted-foreground">None recorded.</p>
+						{/each}
+					</div>
+					<div>
+						<p class="mb-1.5 text-[10px] font-semibold uppercase tracking-wide text-muted-foreground">Outputs</p>
+						{#each artifacts.outputs as item (item.id)}
+							<a class="flex items-baseline justify-between gap-2 rounded px-1 py-1 text-xs hover:bg-muted/50" href={`/p/${project?.slug}/registry?focus=${item.id}`}>
+								<span class="font-mono">{item.name}<span class="text-muted-foreground"> v{item.version}</span></span>
+								<span class="text-[10px] text-muted-foreground">{item.kind}</span>
+							</a>
+						{:else}
+							<p class="px-1 text-[11px] text-muted-foreground">None recorded.</p>
+						{/each}
+					</div>
+				</div>
+			</Card>
+		{/if}
+	{:else}
+		<p class="mt-4 text-sm text-muted-foreground">Run not found.</p>
+	{/if}
+</div>
+<Dialog bind:open={shareOpen} title="Share this run" description="Read access to this run only: its series, tables, media and notes. Writes, exec and artifacts still follow project membership.">
+	<div class="space-y-2">
+		<div class="flex items-end gap-2">
+			<div class="flex-1">
+				<Label for="shareemail">Email</Label>
+				<Input id="shareemail" bind:value={shareEmail} placeholder="teammate@lab.edu" />
+			</div>
+			<Button disabled={shareBusy || !shareEmail.trim()} onclick={addShare}>Add</Button>
+		</div>
+		{#if shareError}<p class="text-xs text-destructive">{shareError}</p>{/if}
+		<ul class="divide-y divide-border/40 text-xs">
+			{#each shares as item (item.user_id)}
+				<li class="flex items-center justify-between gap-2 py-1.5">
+					<span class="min-w-0">
+						<span class="block truncate">{item.name || item.email}</span>
+						<span class="block truncate text-[10px] text-muted-foreground">{item.email}</span>
+					</span>
+					<Button variant="ghost" size="icon" title="Remove access" disabled={shareBusy} onclick={() => removeShare(item.user_id)}>
+						<Trash2 size={13} />
+					</Button>
+				</li>
+			{:else}
+				<li class="py-2 text-muted-foreground">Nobody outside the project has a grant yet.</li>
+			{/each}
+		</ul>
+	</div>
+</Dialog>

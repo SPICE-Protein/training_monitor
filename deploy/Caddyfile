@@ -1,0 +1,6 @@
+# Optional. TLS is the deployer's call: put this behind a domain you own,
+# or keep the service on 127.0.0.1 and reach it over a private network.
+monitor.example.org {
+	encode zstd gzip
+	reverse_proxy 127.0.0.1:8080
+}
