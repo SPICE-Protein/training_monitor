@@ -55,6 +55,35 @@ Start with the files a trainer already writes: TensorBoard events, CSVs, a `run.
 | **LLM** | OpenTelemetry-style spans, trace roll-up, human scores, command judges and evaluation sets |
 | **Deploy** | One process and one SQLite file; systemd, Docker and an offline bundle for air-gapped hosts |
 
+## Screenshots
+
+<table>
+<tr>
+<td width="50%"><img src="docs/assets/run.png" alt="Run detail with metric tabs, log tail and artifact lineage"><br>
+<sub><b>Run detail.</b> Metric tabs, annotations, log tail and the artifacts a run consumed and produced.</sub></td>
+<td width="50%"><img src="docs/assets/compare.png" alt="Compare four runs against a baseline"><br>
+<sub><b>Compare.</b> Four runs against a baseline, with smoothing, zoom, log scale and the view kept in the URL.</sub></td>
+</tr>
+<tr>
+<td width="50%"><img src="docs/assets/flow.png" alt="Flow editor with a run-finished trigger and condition"><br>
+<sub><b>Flows.</b> A trigger, a condition and two actions decide what the next session should do.</sub></td>
+<td width="50%"><img src="docs/assets/board.png" alt="Five-column project board"><br>
+<sub><b>Board.</b> The lab's work sits next to the runs it refers to.</sub></td>
+</tr>
+<tr>
+<td width="50%"><img src="docs/assets/files.png" alt="Per-project file workspace"><br>
+<sub><b>Files.</b> Upload a logdir or CSV directory from the browser, then point the watcher at it.</sub></td>
+<td width="50%"><img src="docs/assets/registry.png" alt="Artifact registry with versions and producer runs"><br>
+<sub><b>Registry.</b> Versioned checkpoints, reports and samples with the run that produced each one.</sub></td>
+</tr>
+<tr>
+<td width="50%"><img src="docs/assets/runs.png" alt="Run table"><br>
+<sub><b>Runs.</b> Summary columns follow the fields each project actually publishes.</sub></td>
+<td width="50%"><img src="docs/assets/wall.png" alt="Wall display"><br>
+<sub><b>Wall.</b> Any project layout can run full-screen on a lab monitor.</sub></td>
+</tr>
+</table>
+
 ## Quick start
 
 ### Docker
