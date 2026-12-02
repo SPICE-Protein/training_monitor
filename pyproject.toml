@@ -10,6 +10,9 @@ requires-python = ">=3.11"
 dependencies = [
     "aiosqlite>=0.20",
     "fastapi>=0.115",
+    # The file workspace uploads with multipart form data; FastAPI refuses to
+    # build those routes at import time without it.
+    "python-multipart>=0.0.9",
     "sqlalchemy[asyncio]>=2.0",
     "uvicorn>=0.30",
 ]
