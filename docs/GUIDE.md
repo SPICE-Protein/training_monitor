@@ -695,7 +695,7 @@ It needs a server that already has one project with one run. `SMOKE_RUN` picks w
 
 `deploy/install.sh` installs to `/root/spice_monitor` and runs it under systemd on `127.0.0.1:8080`. For a host with no network, `deploy/make_offline_bundle.sh` builds a tarball whose `install.sh` uses only the bundled wheels. Expose it through a reverse proxy with a certificate, or keep it on a private network. The database is a single SQLite file in `var/`; back that up and the rest is rebuildable.
 
-The repository `Dockerfile` builds the Docker image. The app runs as UID 10001 and the entrypoint fixes ownership of a freshly mounted `/data` volume before dropping privileges. The image is built for `linux/amd64` in CI because the first deployment target is GCP `e2`; add an `arm64` platform if local Apple Silicon builds are needed.
+The repository `Dockerfile` builds the Docker image. The app runs as UID 10001 and the entrypoint fixes ownership of a freshly mounted `/data` volume before dropping privileges. The image is built for `linux/amd64` in CI because the first deployment target is GCP `e2`; add an `arm64` platform if local Apple Silicon builds are needed. The image installs `git` and `openssh-client`, which back the workspace sync and the monitor's SSH identity; a host install or an air-gapped bundle needs those packages available separately.
 
 `deploy/Caddyfile` is a starting point for TLS and a reverse proxy. The service binds `127.0.0.1` by default, so keep it behind the proxy rather than exposing it directly.
 

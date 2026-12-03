@@ -18,9 +18,13 @@ LABEL org.opencontainers.image.title="SPICE Training Monitor" \
 
 # tini reaps children and forwards signals. gosu lets the entrypoint fix a
 # freshly mounted data disk as root and then drop to 10001. sqlite3 is for
-# operator backups and checks from inside the container.
+# operator backups and checks from inside the container. git backs the project
+# workspace sync, and openssh-client supplies both clone authentication and
+# the ssh-keygen the monitor uses for its Slurm identity. ca-certificates is
+# needed for HTTPS clones and imports.
 RUN apt-get update \
-    && apt-get install -y --no-install-recommends gosu sqlite3 tini \
+    && apt-get install -y --no-install-recommends ca-certificates git gosu \
+       openssh-client sqlite3 tini \
     && rm -rf /var/lib/apt/lists/*
 
 COPY --from=ghcr.io/astral-sh/uv:0.13.6 /uv /uvx /bin/
@@ -59,7 +63,8 @@ RUN --mount=type=cache,target=/root/.cache/uv \
 # Fail the build, not the first request, if a runtime import or the console
 # script is missing.
 RUN python -c "import aiosqlite, fastapi, lupa, sqlalchemy" \
-    && spice-monitor --help >/dev/null
+    && spice-monitor --help >/dev/null \
+    && command -v git >/dev/null && command -v ssh-keygen >/dev/null
 
 COPY --from=frontend /src/build ./frontend/build
 RUN test -f /app/frontend/build/index.html
