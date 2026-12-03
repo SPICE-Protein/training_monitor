@@ -1,5 +1,6 @@
 <script lang="ts">
 	import { page } from '$app/state';
+	import { onDestroy } from 'svelte';
 	import { api, apiErrorMessage } from '#lib/api';
 	import Badge from '#lib/components/ui/badge.svelte';
 	import Button from '#lib/components/ui/button.svelte';
@@ -8,15 +9,19 @@
 	import Input from '#lib/components/ui/input.svelte';
 	import Label from '#lib/components/ui/label.svelte';
 	import Select from '#lib/components/ui/select.svelte';
-	import type { Project } from '#lib/types';
+	import { copyText } from '#lib/clipboard';
+	import type { GitRepo, Project } from '#lib/types';
 	import { ago } from '#lib/format';
 	import {
+		Check,
 		ChevronRight,
+		Copy,
 		Download,
 		File as FileIcon,
 		FileInput,
 		Folder,
 		FolderPlus,
+		GitBranch,
 		HardDrive,
 		House,
 		Pencil,
@@ -72,6 +77,20 @@
 	let importMsg = $state('');
 	let busy = $state(false);
 
+	let gitRepo = $state<GitRepo | null>(null);
+	let gitKey = $state('');
+	let gitKeyError = $state('');
+	let gitError = $state(page.url.searchParams.get('git_error') ?? '');
+	let gitBusy = $state(false);
+	let gitOpen = $state(false);
+	let gitCopied = $state(false);
+	let gitTimer: ReturnType<typeof setTimeout> | undefined;
+	let gitForm = $state({ url: '', branch: '', directory: '' });
+	const gitRunning = $derived(gitRepo?.state === 'syncing');
+	const gitTone = $derived(
+		gitRepo?.state === 'ready' ? 'success' : gitRepo?.state === 'failed' ? 'danger' : 'warning'
+	);
+
 	const crumbs = $derived.by(() => {
 		const parts = path.split('/').filter(Boolean);
 		return parts.map((name, index) => ({
@@ -112,7 +131,7 @@
 				error = 'Project not found.';
 				return;
 			}
-			await loadEntries();
+			await Promise.all([loadEntries(), loadGit()]);
 		} catch (err) {
 			error = apiErrorMessage(err);
 		} finally {
@@ -131,12 +150,102 @@
 			);
 			path = out.path;
 			parent = out.parent;
-			entries = out.entries;
+			entries = out.entries.filter((entry) => entry.name !== '.git');
 		} catch (err) {
 			error = apiErrorMessage(err);
 			entries = [];
 		}
 	}
+
+	async function loadGit() {
+		if (!project) return;
+		clearTimeout(gitTimer);
+		try {
+			const out = await api.get<{
+				repo: GitRepo | null;
+				public_key: string;
+				key_error: string;
+			}>(`/api/v1/projects/${project.id}/git`);
+			const was = gitRepo?.state;
+			gitRepo = out.repo;
+			gitKey = out.public_key;
+			gitKeyError = out.key_error;
+			if (out.repo?.state === 'syncing') {
+				gitTimer = setTimeout(loadGit, 2500);
+			} else if (was === 'syncing' && out.repo?.state === 'ready') {
+				await loadEntries();
+				flash('Repository synced.');
+			}
+		} catch (err) {
+			gitError = apiErrorMessage(err);
+		}
+	}
+
+	function openGit() {
+		gitForm = {
+			url: gitRepo?.url ?? '',
+			branch: gitRepo?.branch ?? '',
+			directory: gitRepo?.directory ?? ''
+		};
+		gitError = '';
+		gitOpen = true;
+	}
+
+	async function submitGit() {
+		if (!project || !gitForm.url.trim()) return;
+		gitBusy = true;
+		gitError = '';
+		try {
+			const out = await api.post<{ repo: GitRepo }>(
+				`/api/v1/projects/${project.id}/git/sync`,
+				{
+					url: gitForm.url.trim(),
+					branch: gitForm.branch.trim(),
+					directory: gitForm.directory.trim()
+				}
+			);
+			gitRepo = out.repo;
+			gitOpen = false;
+			flash('Sync started.');
+			await loadGit();
+		} catch (err) {
+			gitError = apiErrorMessage(err);
+		} finally {
+			gitBusy = false;
+		}
+	}
+
+	async function syncGit() {
+		if (!gitRepo) return;
+		gitForm = {
+			url: gitRepo.url,
+			branch: gitRepo.branch,
+			directory: gitRepo.directory
+		};
+		await submitGit();
+	}
+
+	async function copyGitKey() {
+		gitCopied = await copyText(gitKey);
+		setTimeout(() => (gitCopied = false), 1200);
+	}
+
+	async function forgetGit() {
+		if (!project || !confirm('Forget this repository? The checked-out files stay in the workspace.')) return;
+		gitBusy = true;
+		gitError = '';
+		try {
+			await api.del(`/api/v1/projects/${project.id}/git`);
+			gitRepo = null;
+			flash('Repository link removed; files were kept.');
+		} catch (err) {
+			gitError = apiErrorMessage(err);
+		} finally {
+			gitBusy = false;
+		}
+	}
+
+	onDestroy(() => clearTimeout(gitTimer));
 
 	async function navigate(next: string) {
 		path = next;
@@ -377,6 +486,44 @@
 		<p class="mt-4 rounded-md border border-success/30 bg-success/10 px-3 py-2 text-xs text-success">{notice}</p>
 	{/if}
 
+	<Card
+		class="mt-4"
+		title="Git repository"
+		description="Clone code, configs or small files into this workspace. Large checkpoints and datasets belong in the registry."
+	>
+		{#if gitRepo}
+			<div class="flex flex-wrap items-center gap-x-4 gap-y-2 text-xs">
+				<Badge tone={gitTone}>{gitRepo.state}</Badge>
+				<span class="min-w-0 flex-1 truncate font-mono text-[11px]" title={gitRepo.url}>{gitRepo.url}</span>
+				{#if gitRepo.branch}<span class="text-muted-foreground">{gitRepo.branch}</span>{/if}
+				{#if gitRepo.directory}<span class="text-muted-foreground">→ {gitRepo.directory}</span>{/if}
+				{#if gitRepo.commit}
+					<span class="font-mono text-[11px] text-muted-foreground" title={gitRepo.commit}>{gitRepo.commit.slice(0, 12)}</span>
+				{/if}
+				<span class="text-[10px] text-muted-foreground">{ago(gitRepo.updated_at)}</span>
+				<div class="flex gap-1">
+					<Button variant="outline" size="sm" onclick={syncGit} disabled={gitBusy || gitRunning}>
+						<RefreshCw size={12} /> {gitRunning ? 'Syncing…' : 'Sync now'}
+					</Button>
+					<Button variant="ghost" size="sm" onclick={openGit} disabled={gitRunning}>Change</Button>
+					<Button variant="ghost" size="sm" onclick={forgetGit} disabled={gitBusy || gitRunning}>Forget</Button>
+				</div>
+			</div>
+			{#if gitRepo.error}
+				<p class="mt-2 rounded-md border border-destructive/30 bg-destructive/5 px-2 py-1.5 text-[11px] text-destructive">{gitRepo.error}</p>
+			{/if}
+			{#if gitError}<p class="mt-2 text-[11px] text-destructive">{gitError}</p>{/if}
+		{:else}
+			<div class="flex flex-wrap items-center justify-between gap-3">
+				<p class="max-w-2xl text-xs leading-relaxed text-muted-foreground">
+					Connect a repository instead of uploading the same tree by hand. The monitor clones with its own SSH key; add the public key as a read-only deploy key for private repositories. Pulls are fast-forward only and stop if the folder has local changes.
+				</p>
+				<Button variant="outline" size="sm" onclick={openGit}><GitBranch size={13} /> Connect repository</Button>
+			</div>
+			{#if gitError}<p class="mt-2 text-[11px] text-destructive">{gitError}</p>{/if}
+		{/if}
+	</Card>
+
 	<div
 		class="mt-4 rounded-lg border border-dashed p-1 transition-colors {dragging
 			? 'border-brand bg-brand/5'
@@ -427,7 +574,7 @@
 					<HardDrive size={24} class="text-muted-foreground" />
 					<p class="text-sm font-medium">This folder is empty.</p>
 					<p class="max-w-md text-xs text-muted-foreground">
-						Upload files or a whole folder. Dropping files here puts them in {path || 'the workspace root'}.
+						Upload files or a whole folder, or connect a Git repository above. Dropping files here puts them in {path || 'the workspace root'}.
 					</p>
 				</div>
 			{:else}
@@ -534,6 +681,56 @@
 		</Card>
 	</div>
 </div>
+
+<Dialog
+	bind:open={gitOpen}
+	title="Git repository"
+	description="Clone a repository into this workspace. The checkout is shallow and read-only in spirit: pulls stop when the folder has local changes."
+	wide
+>
+	<div class="space-y-3">
+		<div>
+			<Label for="giturl">Repository URL</Label>
+			<Input id="giturl" bind:value={gitForm.url} placeholder="git@github.com:lab/trainer.git" />
+			<p class="mt-1.5 text-[11px] text-muted-foreground">
+				Use <code>https://</code> for a public repository, or an <code>ssh://</code> / <code>git@host:path</code> URL with the key below.
+			</p>
+		</div>
+		<div class="grid gap-2 sm:grid-cols-2">
+			<div>
+				<Label for="gitbranch">Branch (optional)</Label>
+				<Input id="gitbranch" bind:value={gitForm.branch} placeholder="main" />
+			</div>
+			<div>
+				<Label for="gitdir">Folder (optional)</Label>
+				<Input id="gitdir" bind:value={gitForm.directory} placeholder="trainer" />
+			</div>
+		</div>
+		<div class="rounded-md border border-border bg-muted/30 p-3">
+			<p class="text-[11px] font-medium">Private repository?</p>
+			<p class="mt-1 text-[11px] leading-relaxed text-muted-foreground">
+				Add this public key as a read-only deploy key on the repository, then sync. The monitor keeps the private half beside its database.
+			</p>
+			{#if gitKey}
+				<div class="mt-2 flex items-start gap-2">
+					<pre class="min-w-0 flex-1 overflow-x-auto whitespace-pre-wrap break-all rounded border border-border bg-background p-2 font-mono text-[10px]">{gitKey}</pre>
+					<Button variant="outline" size="sm" onclick={copyGitKey}>
+						{#if gitCopied}<Check size={12} /> Copied{:else}<Copy size={12} /> Copy{/if}
+					</Button>
+				</div>
+			{:else if gitKeyError}
+				<p class="mt-2 text-[11px] text-destructive">{gitKeyError}</p>
+			{/if}
+		</div>
+		{#if gitError}<p class="text-xs text-destructive">{gitError}</p>{/if}
+	</div>
+	<footer class="mt-4 flex justify-end gap-2">
+		<Button variant="ghost" onclick={() => (gitOpen = false)}>Cancel</Button>
+		<Button onclick={submitGit} disabled={gitBusy || !gitForm.url.trim()}>
+			{gitBusy ? 'Starting…' : gitRepo ? 'Sync now' : 'Clone repository'}
+		</Button>
+	</footer>
+</Dialog>
 
 <Dialog bind:open={folderOpen} title="New folder" description="It is created inside {path || 'the workspace root'}.">
 	<div>

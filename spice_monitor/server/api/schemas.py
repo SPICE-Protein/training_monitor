@@ -276,6 +276,12 @@ class ArtifactIn(BaseModel):
     role: str = "output"
 
 
+class GitSyncIn(BaseModel):
+    url: str
+    branch: str = ""
+    directory: str = ""
+
+
 class ArtifactPromoteIn(BaseModel):
     stage: str
     note: str = ""

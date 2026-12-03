@@ -74,6 +74,19 @@ export type Artifact = {
 	links?: { run_id: string; role: string; run_key?: string; run_state?: string }[];
 };
 
+export type GitRepo = {
+	project_id: string;
+	url: string;
+	branch: string;
+	directory: string;
+	state: 'syncing' | 'ready' | 'failed';
+	commit: string;
+	error: string;
+	started_at: number;
+	ended_at: number | null;
+	updated_at: number;
+};
+
 export type DatasetVersion = {
 	id: string;
 	version: number;

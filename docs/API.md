@@ -72,11 +72,17 @@ GET    /projects/{pid}/files/download?path=...          one file
 GET    /projects/{pid}/files/archive?path=...           folder or file as zip
 POST   /projects/{pid}/files/source                     {path, type}: point the watcher at a folder
 POST   /projects/{pid}/files/import                     {path, importer, run, prefix}
+
+GET    /api/v1/projects/{pid}/git                       repository, sync state and public key
+POST   /projects/{pid}/git/sync                         {url, branch, directory}: clone or fast-forward
+DELETE /projects/{pid}/git                             forget the link, keep the files
 ```
 
 Upload takes one or more `files` parts and a matching `paths` field per file. A browser folder picker sends paths such as `run/rank0/events.out.tfevents.1`, so the tree is recreated as one request. Existing files return 409 unless `overwrite=true`. A file is capped at 2 GiB and one batch at 4 GiB. The response is `{files, count, bytes}`.
 
 `files/source` sets `config.source.dir` (or `build_dir` for `spice-state`) to the absolute workspace path, so the existing watcher and settings form keep working without knowing where the data directory is. `files/import` runs the TensorBoard, W&B, MLflow or SwanLab importer against a workspace path; `run` is required for TensorBoard.
+
+A Git sync returns 202 before the clone finishes; poll `GET .../git` until the state is `ready` or `failed`. Only one sync runs per project. The clone uses the monitor's SSH key for `ssh://` and `git@host:path` URLs and works anonymously over `https://`; credentials in a URL are refused. A checkout is depth 1, one branch, no submodules, LFS content skipped, and limited to 1 GiB and 200,000 files. A pull is fast-forward only and refuses a checkout with local changes.
 
 ## Runs and ingest
 

@@ -51,7 +51,7 @@ Start with the files a trainer already writes: TensorBoard events, CSVs, a `run.
 | **Execute** | Kaggle, local and Slurm adapters, administrator-uploaded adapters, placement by cost/capacity/queue/budget, unattended refill, heartbeat/NaN/divergence health checks with optional auto-cancel |
 | **Progress** | Flows after `harvest.done`, `session.failed`, `run.finished` or a health finding; run DAGs over run/session/eval/harvest nodes; grid, random and Bayesian sweeps with early stop, live pruning, successive halving and Optuna/Ray/external suggesters |
 | **Govern** | Organisation and project roles, scoped API tokens, OIDC, SCIM 2.0, audit trail, alerts to webhook/email/Slack/Discord/Teams/Telegram/ntfy/Gotify/Feishu/DingTalk/WeCom, project board |
-| **Assets** | Per-project file workspace with folder upload, browsing, zip download, logdir selection and in-place imports; dataset versions with exact file manifests and diffs; artifact versions with sha256, aliases, lifecycle stages, promotion gates, lineage and cross-project links |
+| **Assets** | Per-project file workspace with folder upload, Git-backed repository sync, browsing, zip download, logdir selection and in-place imports; dataset versions with exact file manifests and diffs; artifact versions with sha256, aliases, lifecycle stages, promotion gates, lineage and cross-project links |
 | **LLM** | OpenTelemetry-style spans, trace roll-up, human scores, command judges and evaluation sets |
 | **Deploy** | One process and one SQLite file; systemd, Docker and an offline bundle for air-gapped hosts |
 
@@ -143,7 +143,7 @@ A project source is ordinary JSON:
 {"source": {"type": "event-dir", "dir": "/data/tensorboard"}}
 ```
 
-If the logs live on another machine, upload them from the project's **Files** page first. Each project gets a private workspace under `var/projects/<project id>/files`; upload files or a whole folder, then use **Watch this folder** to point the existing watcher at it. The same page imports TensorBoard, W&B, MLflow and SwanLab exports directly from the workspace. Paths are workspace-relative and symbolic links are refused, so a project cannot read outside its own tree.
+If the logs live on another machine, upload them from the project's **Files** page first, or connect a Git repository and let the monitor clone the code, configs and small data instead. Each project gets a private workspace under `var/projects/<project id>/files`; use **Watch this folder** to point the existing watcher at a checkout or an upload. The same page imports TensorBoard, W&B, MLflow and SwanLab exports directly from the workspace. Paths are workspace-relative and symbolic links are refused, so a project cannot read outside its own tree. Git pulls are fast-forward only and large data stays in the dataset or artifact registry.
 
 For a non-TensorBoard trainer, the stdlib client is enough:
 

@@ -57,6 +57,8 @@ def create_app(db_path: str, frontend_dir: str | None = None,
                                              name="source-watcher"))
         await _resume_graph_runs(app)
         await _resume_exec_jobs(app)
+        from ..exec.git_workspace import reset_interrupted
+        await reset_interrupted(app.state.db_path)
         from ..exec.health import HealthScheduler
         from ..exec.refill import RefillScheduler
 
@@ -76,6 +78,7 @@ def create_app(db_path: str, frontend_dir: str | None = None,
                 manager.stop()
             tasks += list(app.state.runner_tasks.values())
             tasks += list(app.state.graph_tasks.values())
+            tasks += list(app.state.git_tasks.values())
             for task in tasks:
                 task.cancel()
             await asyncio.gather(*tasks, return_exceptions=True)
@@ -92,6 +95,7 @@ def create_app(db_path: str, frontend_dir: str | None = None,
     app.state.login_attempts = {}
     app.state.runners = {}
     app.state.runner_tasks = {}
+    app.state.git_tasks = {}
     app.state.graph_runners = {}
     app.state.graph_tasks = {}
     app.state.poll_seconds = poll_seconds

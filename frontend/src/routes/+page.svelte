@@ -35,6 +35,9 @@
 	let buildDir = $state('');
 	let dataDir = $state('');
 	let eventDir = $state('');
+	let gitUrl = $state('');
+	let gitBranch = $state('');
+	let gitFolder = $state('');
 	let adapter = $state('none');
 	let execValues = $state<Record<string, string>>({});
 	let adapters = $state<AdapterSchema[]>([]);
@@ -55,7 +58,7 @@
 		step === 1
 			? !!orgId && !!name && !!slug
 			: step === 2
-				? (sourceType === 'spice-state' && !!buildDir) || (sourceType === 'csv-dir' && !!dataDir) ||
+				? !!gitUrl.trim() || (sourceType === 'spice-state' && !!buildDir) || (sourceType === 'csv-dir' && !!dataDir) ||
 					(sourceType === 'event-dir' && !!eventDir) || sourceType === 'ingest'
 				: step === 3
 					? adapterFields
@@ -165,6 +168,9 @@
 		buildDir = '';
 		dataDir = '';
 		eventDir = '';
+		gitUrl = '';
+		gitBranch = '';
+		gitFolder = '';
 		adapter = 'none';
 		execValues = {};
 		sshTest = '';
@@ -214,7 +220,24 @@
 			if (memberEmail.trim()) {
 				await api.post(`/api/v1/projects/${made.id}/members`, { email: memberEmail.trim(), role: memberRole });
 			}
+			let gitError = '';
+			if (gitUrl.trim()) {
+				try {
+					await api.post(`/api/v1/projects/${made.id}/git/sync`, {
+						url: gitUrl.trim(),
+						branch: gitBranch.trim(),
+						directory: gitFolder.trim()
+					});
+				} catch (err) {
+					gitError = apiErrorMessage(err);
+				}
+			}
 			wizard = false;
+			if (gitUrl.trim()) {
+				const query = gitError ? `?git_error=${encodeURIComponent(gitError)}` : '';
+				window.location.href = `/p/${made.slug}/files${query}`;
+				return;
+			}
 			await refresh();
 		} catch (err) {
 			formError = apiErrorMessage(err);
@@ -419,6 +442,17 @@
 					<p class="mt-1.5 text-[11px] text-muted-foreground">The folder that contains <code>state/</code> and <code>supervisor.log</code>.</p>
 				</div>
 			{/if}
+			<div class="border-t border-border pt-4">
+				<Label for="giturl">Seed the workspace from Git (optional)</Label>
+				<Input id="giturl" bind:value={gitUrl} placeholder="git@github.com:lab/trainer.git" />
+				<div class="mt-2 grid gap-2 sm:grid-cols-2">
+					<Input bind:value={gitBranch} placeholder="Branch (default branch if empty)" />
+					<Input bind:value={gitFolder} placeholder="Folder (repository name if empty)" />
+				</div>
+				<p class="mt-1.5 text-[11px] leading-relaxed text-muted-foreground">
+					Cloned into the project workspace with the monitor's SSH key. For a private repository, add the public key shown on the Files page as a read-only deploy key, then retry the sync. Large checkpoints and datasets do not belong in Git.
+				</p>
+			</div>
 		</div>
 	{:else if step === 3}
 		<div class="space-y-4">
