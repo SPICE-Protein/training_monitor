@@ -276,6 +276,16 @@ class ArtifactIn(BaseModel):
     role: str = "output"
 
 
+class ArtifactPromoteIn(BaseModel):
+    stage: str
+    note: str = ""
+    metric: str = ""
+    minimum: float | None = None
+    maximum: float | None = None
+    eval_run: str = ""
+    min_score: float | None = None
+
+
 class ArtifactLinkIn(BaseModel):
     run: str
     role: str = "output"

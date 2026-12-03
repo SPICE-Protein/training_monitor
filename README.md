@@ -48,10 +48,10 @@ Start with the files a trainer already writes: TensorBoard events, CSVs, a `run.
 | **Track** | CSV-directory watcher, TensorBoard event watcher, stdlib client, Lightning/HuggingFace/Keras callbacks, TensorBoard/MLflow/W&B/SwanLab imports |
 | **Visualize** | Per-project panels for lines, scatter, histograms, 3D metric clouds, heatmaps, tables, log tails, images, audio, video, HTML, 3D meshes and molecular structures; the same layout can run as a wall display |
 | **Compare and share** | Multi-run compare with smoothing, log scale, zoom, baseline and URL state; reports with frozen snapshots, public links and standalone HTML export; run-level read grants |
-| **Execute** | Kaggle, local and Slurm adapters, administrator-uploaded adapters, placement by cost/capacity/queue/budget, unattended refill |
-| **Progress** | Flows after `harvest.done`, `session.failed` or `run.finished`; run DAGs over run/session/eval/harvest nodes; grid, random and Bayesian sweeps with early stop, live pruning, successive halving and Optuna/Ray/external suggesters |
+| **Execute** | Kaggle, local and Slurm adapters, administrator-uploaded adapters, placement by cost/capacity/queue/budget, unattended refill, heartbeat/NaN/divergence health checks with optional auto-cancel |
+| **Progress** | Flows after `harvest.done`, `session.failed`, `run.finished` or a health finding; run DAGs over run/session/eval/harvest nodes; grid, random and Bayesian sweeps with early stop, live pruning, successive halving and Optuna/Ray/external suggesters |
 | **Govern** | Organisation and project roles, scoped API tokens, OIDC, SCIM 2.0, audit trail, alerts to webhook/email/Slack/Discord/Teams/Telegram/ntfy/Gotify/Feishu/DingTalk/WeCom, project board |
-| **Assets** | Per-project file workspace with folder upload, browsing, zip download, logdir selection and in-place imports; dataset versions with exact file manifests and diffs; artifact versions with sha256, aliases, lineage and cross-project links |
+| **Assets** | Per-project file workspace with folder upload, browsing, zip download, logdir selection and in-place imports; dataset versions with exact file manifests and diffs; artifact versions with sha256, aliases, lifecycle stages, promotion gates, lineage and cross-project links |
 | **LLM** | OpenTelemetry-style spans, trace roll-up, human scores, command judges and evaluation sets |
 | **Deploy** | One process and one SQLite file; systemd, Docker and an offline bundle for air-gapped hosts |
 
@@ -212,7 +212,7 @@ The full rules for adapters, refill, flows, DAGs and sweeps are in the [guide](d
 | **Alerts** | Webhook, email, Slack, Discord, Microsoft Teams, Telegram, ntfy, Gotify, Feishu, DingTalk and WeCom, with every attempt recorded |
 | **Work** | Five-column project board with assignees and run links |
 | **Reports** | Frozen snapshots, public read-only links and standalone HTML export that opens offline and prints to PDF |
-| **Assets** | Dataset versions with exact manifests; artifact versions with sha256, aliases, lineage and cross-project references |
+| **Assets** | Dataset versions with exact manifests; artifact versions with sha256, aliases, lifecycle stages with metric/eval promotion gates, lineage and cross-project references |
 | **LLM** | Span ingestion, trace roll-up, human scores, command judges and evaluation sets |
 
 The access model is conservative. A request the caller may not see gets 404 rather than 403, so project ids cannot be probed. Accounts are invitation-only after the first administrator, and API tokens are shown once and stored as sha256.

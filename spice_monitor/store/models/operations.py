@@ -8,6 +8,29 @@ from sqlalchemy.orm import Mapped, mapped_column
 
 from .base import Base, _pk_text
 
+class RunHealth(Base):
+    """One open or resolved health finding for a run.
+
+    A unique (run_id, kind) pair is the dedup key: a stalled run alerts once
+    and the row is resolved when the heartbeat returns, not once per tick.
+    """
+    __tablename__ = "run_health"
+    __table_args__ = (
+        UniqueConstraint("run_id", "kind"),
+        Index("run_health_project", "project_id", "state"),
+    )
+
+    id: Mapped[str] = _pk_text()
+    run_id: Mapped[str] = mapped_column(Text, nullable=False)
+    project_id: Mapped[str] = mapped_column(Text, nullable=False)
+    kind: Mapped[str] = mapped_column(Text, nullable=False)
+    state: Mapped[str] = mapped_column(Text, nullable=False, server_default="open")
+    detail: Mapped[str] = mapped_column(Text, nullable=False, server_default="")
+    first_seen: Mapped[float] = mapped_column(Float, nullable=False)
+    last_seen: Mapped[float] = mapped_column(Float, nullable=False)
+    notified_at: Mapped[float | None] = mapped_column(Float)
+
+
 class Notification(Base):
     __tablename__ = "notifications"
     __table_args__ = (

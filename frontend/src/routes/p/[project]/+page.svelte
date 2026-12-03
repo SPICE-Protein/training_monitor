@@ -293,7 +293,7 @@
 					<RefreshCw size={13} /> {refreshedAt ? `updated ${ago(refreshedAt / 1000)}` : 'Refresh'}
 				</Button>
 				<Button variant="outline" size="sm" onclick={openEditor}><Settings2 size={13} /> Customize</Button>
-				<Button variant="subtle" size="sm" href={`/wall/${project.slug}`}><Maximize2 size={13} /> Wall</Button>
+				<Button variant="subtle" size="sm" href={`/wall/${project.slug}${run ? `?run=${run.id}` : ''}`}><Maximize2 size={13} /> Wall</Button>
 			</div>
 		</header>
 

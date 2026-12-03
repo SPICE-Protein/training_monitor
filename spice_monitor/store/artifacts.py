@@ -24,10 +24,11 @@ from sqlalchemy import func, select
 from sqlalchemy.dialects.sqlite import insert as sqlite_insert
 
 from .db import row as as_row, rows as as_rows, select_rows
-from .models import Artifact, ArtifactAlias, ArtifactLink, Run
+from .models import Artifact, ArtifactAlias, ArtifactLink, ArtifactStage, Run
 
 KINDS = ("file", "model", "dataset", "figure", "checkpoint", "report")
 ROLES = ("input", "output")
+STAGES = ("candidate", "staging", "production", "archived")
 ALIAS = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$")
 
 
@@ -81,7 +82,32 @@ async def get(conn, artifact_id: str) -> dict | None:
         select_rows(Artifact).where(Artifact.id == artifact_id))))
     if item is not None:
         item["aliases"] = await aliases_for(conn, artifact_id)
+        item["stage"] = await stage_for(conn, artifact_id)
     return item
+
+
+async def stage_for(conn, artifact_id: str) -> str:
+    """The lifecycle stage set on this version, or an empty string."""
+    value = (await conn.execute(
+        select(ArtifactStage.stage).where(
+            ArtifactStage.artifact_id == artifact_id))).scalar_one_or_none()
+    return str(value or "")
+
+
+async def set_stage(conn, project_id: str, artifact_id: str, stage: str, *,
+                    note: str = "", updated_by: str | None = None) -> str:
+    """Move one artifact version to `stage`, replacing an earlier stage."""
+    stage = (stage or "").strip().lower()
+    if stage not in STAGES:
+        raise ValueError(f"stage must be one of {', '.join(STAGES)}")
+    await conn.execute(sqlite_insert(ArtifactStage).values(
+        artifact_id=artifact_id, project_id=project_id, stage=stage,
+        note=note[:2000], updated_by=updated_by, updated_at=time.time()
+    ).on_conflict_do_update(
+        index_elements=["artifact_id"],
+        set_={"stage": stage, "note": note[:2000],
+              "updated_by": updated_by, "updated_at": time.time()}))
+    return stage
 
 
 async def aliases_for(conn, artifact_id: str) -> list[str]:
@@ -156,11 +182,16 @@ async def list_artifacts(conn, project_id: str, name: str = "", kind: str = "",
     result = await conn.execute(
         stmt.order_by(Artifact.name, Artifact.version.desc())
         .limit(max(1, min(limit, 1000))))
+    stages = {row["artifact_id"]: row["stage"] for row in as_rows(
+        await conn.execute(
+            select(ArtifactStage.artifact_id, ArtifactStage.stage).where(
+                ArtifactStage.project_id == project_id)))}
     out = []
     for item in as_rows(result):
         item = _decode(item) or {}
         item["aliases"] = await aliases_for(conn, item["id"])
         item["links"] = await links(conn, item["id"])
+        item["stage"] = stages.get(item["id"], "")
         out.append(item)
     return out
 

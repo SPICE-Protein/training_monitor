@@ -23,13 +23,19 @@ import hashlib
 import json
 import mimetypes
 import os
+import platform
+import re
+import shlex
+import socket
+import subprocess
+import sys
 import threading
 import time
 import urllib.error
 import urllib.parse
 import urllib.request
 
-__all__ = ["init", "Run", "sync_all"]
+__all__ = ["init", "Run", "sync_all", "collect_provenance"]
 
 # Cloudflare's bot rules reject urllib's default user agent with 403,
 # which is exactly what a monitor behind a tunnel sees.
@@ -63,15 +69,122 @@ def mime_for(path: str) -> str:
         suffix, mimetypes.guess_type(path)[0] or "application/octet-stream")
 
 
+_SECRET_FLAG = re.compile(
+    r"(token|secret|password|passwd|api[-_]?key|access[-_]?key)", re.I)
+
+
+def command_line(argv: list[str] | None = None) -> str:
+    """The launch command with secret-looking flag values redacted.
+
+    Provenance ends up in a dashboard that more than one person can read, so
+    `--token abc` and `--api-key=abc` become `***`. A flag that takes the
+    value as the next argument gets the same treatment.
+    """
+    args = list(sys.argv if argv is None else argv)
+    out: list[str] = []
+    redact_next = False
+    for arg in args:
+        if redact_next:
+            out.append("***")
+            redact_next = False
+            continue
+        name, sep, _ = arg.partition("=")
+        if arg.startswith("-") and _SECRET_FLAG.search(name):
+            out.append(f"{name}=***" if sep else arg)
+            redact_next = not sep
+        else:
+            out.append(shlex.quote(arg))
+    return " ".join(out)[:2000]
+
+
+def _git_provenance(cwd: str) -> dict:
+    """Commit, branch and dirty flag when the current directory is a repo."""
+    def git(*args):
+        try:
+            out = subprocess.run(["git", "-C", cwd, *args], capture_output=True,
+                                 text=True, timeout=3)
+        except (OSError, subprocess.TimeoutExpired):
+            return None
+        return out.stdout.strip() if out.returncode == 0 else None
+
+    commit = git("rev-parse", "HEAD")
+    if not commit:
+        return {}
+    found = {
+        "git_commit": commit,
+        "git_branch": git("rev-parse", "--abbrev-ref", "HEAD") or "",
+    }
+    dirty = git("status", "--porcelain")
+    if dirty is not None:
+        found["git_dirty"] = bool(dirty)
+    root = git("rev-parse", "--show-toplevel")
+    if root:
+        found["git_root"] = root
+    return found
+
+
+def collect_provenance(cwd: str | None = None) -> dict:
+    """What produced this run: repo state, host, packages and devices.
+
+    Captured at `init` so a run card can answer "which commit and which GPU
+    made this number". Every probe is best-effort; a training script without
+    git or CUDA still gets the host and interpreter fields.
+    """
+    cwd = cwd or os.getcwd()
+    found = {
+        "command": command_line(),
+        "cwd": cwd,
+        "host": socket.gethostname(),
+        "platform": platform.platform(),
+        "python": platform.python_version(),
+    }
+    found.update(_git_provenance(cwd))
+    torch = sys.modules.get("torch")
+    if torch is None:
+        try:
+            import torch  # noqa: PLC0415 - optional, only for provenance
+        except Exception:  # noqa: BLE001 - torch is not a dependency
+            torch = None
+    packages = {}
+    for name in ("torch", "lightning", "pytorch_lightning", "transformers",
+                 "tensorflow", "keras", "jax", "numpy"):
+        module = sys.modules.get(name)
+        version = getattr(module, "__version__", None) if module else None
+        if version:
+            packages[name] = str(version)
+        elif name == "torch" and torch is not None:
+            packages[name] = str(getattr(torch, "__version__", ""))
+    if torch is not None:
+        found["torch"] = str(getattr(torch, "__version__", ""))
+        try:
+            found["cuda"] = str(torch.version.cuda or "")
+            found["cuda_available"] = bool(torch.cuda.is_available())
+            names = [torch.cuda.get_device_name(index)
+                     for index in range(torch.cuda.device_count())]
+            if names:
+                found["gpus"] = names[:8]
+        except Exception:  # noqa: BLE001 - a broken CUDA install is not fatal
+            pass
+    if packages:
+        found["packages"] = packages
+    return {key: value for key, value in found.items()
+            if value not in ("", None, [], {})}
+
+
 class Run:
     def __init__(self, server: str, token: str, project: str, key: str,
                  config: dict | None = None, spool_dir: str = ".spice_spool",
-                 flush_seconds: float = 5.0):
+                 flush_seconds: float = 5.0, capture_provenance: bool = True):
         self.server = server.rstrip("/")
         self.token = token
         self.project = project
         self.key = key
         self._config = dict(config or {})
+        if capture_provenance and "provenance" not in self._config:
+            try:
+                self._config["provenance"] = collect_provenance()
+            except Exception:  # noqa: BLE001 - never break training start-up
+                pass
         self.spool = os.path.join(spool_dir, f"{project}_{key}.jsonl")
         os.makedirs(os.path.dirname(self.spool) or ".", exist_ok=True)
         self._lock = threading.Lock()

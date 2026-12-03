@@ -70,6 +70,7 @@ export type Artifact = {
 	run_id?: string | null;
 	created_at: number;
 	aliases?: string[];
+	stage?: string;
 	links?: { run_id: string; role: string; run_key?: string; run_state?: string }[];
 };
 

@@ -23,6 +23,8 @@
 		state: string;
 		series: Record<string, [number, number | null][]>;
 		summary: Record<string, any>;
+		git_commit?: string;
+		git_dirty?: boolean;
 	};
 
 	type Row = Run & { projectName?: string; projectSlug?: string };
@@ -51,6 +53,15 @@
 		return [...seen].sort();
 	});
 	const pickedRuns = $derived(runs.filter((run) => chosen.includes(run.id)));
+	const commitSummary = $derived.by(() => {
+		const seen = new Map<string, string[]>();
+		for (const item of data) {
+			const commit = (item.git_commit ?? '').slice(0, 12);
+			if (commit) seen.set(commit, [...(seen.get(commit) ?? []), item.key]);
+		}
+		return [...seen.entries()];
+	});
+	const dirtyRuns = $derived(data.filter((item) => item.git_dirty).map((item) => item.key));
 	const usedProjects = $derived(new Set(chosen.map((id) => runProject[id]).filter(Boolean)).size);
 	const visibleList = $derived(
 		runs.filter((run) =>
@@ -266,6 +277,20 @@
 
 	{#if error}
 		<p class="mt-4 rounded-md border border-destructive/30 bg-destructive/10 px-3 py-2 text-xs text-destructive">{error}</p>
+	{/if}
+
+	{#if commitSummary.length > 1 || dirtyRuns.length}
+		<div class="mt-4 flex flex-wrap items-center gap-2 rounded-md border border-warning/30 bg-warning/10 px-3 py-2 text-xs text-warning">
+			{#if commitSummary.length > 1}
+				<span>These runs come from different commits:</span>
+				{#each commitSummary as [commit, keys] (commit)}
+					<span class="font-mono text-[11px]">{commit} ({keys.join(', ')})</span>
+				{/each}
+			{/if}
+			{#if dirtyRuns.length}
+				<span>Dirty working tree: <span class="font-mono text-[11px]">{dirtyRuns.join(', ')}</span></span>
+			{/if}
+		</div>
 	{/if}
 
 	<div class="mt-4 grid gap-3 lg:grid-cols-[260px_1fr]">

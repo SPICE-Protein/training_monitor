@@ -25,6 +25,7 @@
 	let series = $state<Record<string, [number, number | null][]>>({});
 	let tables = $state<Record<string, { header: string[]; rows: string[][] }>>({});
 	let annotations = $state<any[]>([]);
+	let health = $state<{ id: string; kind: string; detail: string; first_seen: number }[]>([]);
 	let mediaItems = $state<Media[]>([]);
 	const mediaByKey = $derived.by(() => {
 		const out: Record<string, Media[]> = {};
@@ -94,6 +95,41 @@
 		return run.summary ?? {};
 	});
 
+	const provenance = $derived.by(() => {
+		const raw = run?.config;
+		let config: Record<string, unknown> = {};
+		if (typeof raw === 'string') {
+			try {
+				config = JSON.parse(raw || '{}');
+			} catch {
+				config = {};
+			}
+		} else if (raw) {
+			config = raw;
+		}
+		const found = config.provenance;
+		return found && typeof found === 'object' ? (found as Record<string, unknown>) : {};
+	});
+
+	const provenanceRows = $derived.by(() => {
+		const rows: { label: string; value: string }[] = [];
+		const add = (label: string, value: unknown) => {
+			if (value !== undefined && value !== null && String(value) !== '') {
+				rows.push({ label, value: String(value) });
+			}
+		};
+		add('Commit', provenance.git_commit);
+		add('Branch', provenance.git_branch);
+		add('Host', provenance.host);
+		add('Python', provenance.python);
+		add('Torch', provenance.torch);
+		add('CUDA', provenance.cuda);
+		add('Platform', provenance.platform);
+		add('Working directory', provenance.cwd);
+		if (Array.isArray(provenance.gpus)) add('GPUs', provenance.gpus.join(', '));
+		return rows;
+	});
+
 	const tableLabel = (kind: string) =>
 		kind === 'pathb' ? 'Path-B' : humanize(kind);
 
@@ -156,12 +192,13 @@
 				}
 				if (!selected.length) selected = keys.slice(0, 3);
 				await loadSeries();
-				const [tableList, notes, mediaOut, logOut, artifactOut] = await Promise.all([
+				const [tableList, notes, mediaOut, logOut, artifactOut, healthOut] = await Promise.all([
 					api.get<{ tables: { kind: string }[] }>(`/api/v1/runs/${id}/tables`),
 					api.get<{ annotations: any[] }>(`/api/v1/runs/${id}/annotations`),
 					api.get<{ media: Media[] }>(`/api/v1/runs/${id}/media?limit=100`),
 					api.get<{ text: string }>(`/api/v1/projects/${out.run.project_id}/logs?name=train&tag=${encodeURIComponent(out.run.key)}&lines=300`).catch(() => ({ text: '' })),
-					api.get<{ inputs: Artifact[]; outputs: Artifact[] }>(`/api/v1/runs/${id}/artifacts`).catch(() => ({ inputs: [], outputs: [] }))
+					api.get<{ inputs: Artifact[]; outputs: Artifact[] }>(`/api/v1/runs/${id}/artifacts`).catch(() => ({ inputs: [], outputs: [] })),
+					api.get<{ events: typeof health }>(`/api/v1/runs/${id}/health?open_only=true`).catch(() => ({ events: [] }))
 				]);
 				tableKinds = tableList.tables.map((t) => t.kind);
 				const loaded = await Promise.all(
@@ -172,6 +209,7 @@
 				mediaItems = mediaOut.media;
 				logs = logOut.text;
 				artifacts = { inputs: artifactOut.inputs, outputs: artifactOut.outputs };
+				health = healthOut.events;
 			} catch (err) {
 				error = apiErrorMessage(err);
 			} finally {
@@ -222,6 +260,21 @@
 		</header>
 
 		{#if error}<p class="mt-3 text-xs text-destructive">{error}</p>{/if}
+
+		{#if health.length}
+			<div class="mt-3 rounded-md border border-destructive/30 bg-destructive/5 p-3">
+				<p class="text-xs font-semibold text-destructive">Health alerts</p>
+				<ul class="mt-1 space-y-1">
+					{#each health as item (item.id)}
+						<li class="flex flex-wrap items-baseline gap-2 text-xs">
+							<Badge tone="danger">{item.kind}</Badge>
+							<span>{item.detail}</span>
+							<span class="text-muted-foreground">first seen {ago(item.first_seen)}</span>
+						</li>
+					{/each}
+				</ul>
+			</div>
+		{/if}
 
 		<div class="mt-4">
 			<Tabs
@@ -344,6 +397,25 @@
 						<p class="px-4 py-6 text-xs text-muted-foreground">No annotations. Flows can add them with an annotate action.</p>
 					{/each}
 				</div>
+			</Card>
+		{/if}
+
+		{#if provenanceRows.length}
+			<Card class="mt-4" title="Provenance" description="Captured at run start: the repository, host and interpreter that produced it.">
+				<div class="grid gap-x-6 gap-y-2 text-xs sm:grid-cols-2">
+					{#each provenanceRows as row (row.label)}
+						<div class="flex items-baseline justify-between gap-3">
+							<span class="text-[10px] uppercase tracking-wide text-muted-foreground">{row.label}</span>
+							<span class="truncate font-mono text-[11px]" title={row.value}>{row.value}</span>
+						</div>
+					{/each}
+				</div>
+				{#if provenance.git_dirty}
+					<p class="mt-2"><Badge tone="warning">dirty working tree</Badge></p>
+				{/if}
+				{#if provenance.command}
+					<pre class="mt-3 overflow-x-auto whitespace-pre-wrap break-all rounded-md border border-border bg-background p-2 font-mono text-[10px] leading-relaxed">{provenance.command}</pre>
+				{/if}
 			</Card>
 		{/if}
 

@@ -9,7 +9,7 @@ from fastapi.testclient import TestClient
 from spice_monitor.auth.passwords import hash_password
 from spice_monitor.server.app import create_app
 from spice_monitor.store.db import init_sync
-from spice_monitor.store.models import User
+from spice_monitor.store.models import LlmEvalRun, User
 
 from sync_store import add
 
@@ -248,3 +248,76 @@ def test_links_into_a_project_the_reader_cannot_see_are_hidden(client):
     assert peer.get(
         f"/api/v1/projects/{other['id']}/artifacts/{shared['id']}"
     ).status_code == 404
+
+
+def test_promotion_moves_the_stage_behind_a_metric_gate(client):
+    c, project, _ = client
+    pid = project["id"]
+    run = c.post(f"/api/v1/projects/{pid}/runs", json={"key": "r1"}).json()
+    c.post(f"/api/v1/runs/{run['id']}/heartbeat", json={"accuracy": 0.91})
+    item = _artifact(c, pid, name="encoder", kind="model", run="r1",
+                     role="output").json()
+    assert item["stage"] == ""
+
+    failed = c.post(f"/api/v1/projects/{pid}/artifacts/{item['id']}/promote",
+                    json={"stage": "production", "metric": "accuracy",
+                          "minimum": 0.95})
+    assert failed.status_code == 409
+    assert "below 0.95" in failed.json()["detail"]
+    assert c.get(f"/api/v1/projects/{pid}/artifacts/{item['id']}"
+                 ).json()["stage"] == ""
+
+    passed = c.post(f"/api/v1/projects/{pid}/artifacts/{item['id']}/promote",
+                    json={"stage": "production", "metric": "accuracy",
+                          "minimum": 0.9, "note": "beats v1"})
+    assert passed.status_code == 200, passed.text
+    assert passed.json()["gate"] == {"metric": "accuracy", "value": 0.91}
+    fetched = c.get(f"/api/v1/projects/{pid}/artifacts/{item['id']}").json()
+    assert fetched["stage"] == "production"
+    listed = c.get(f"/api/v1/projects/{pid}/artifacts").json()["artifacts"]
+    assert [entry["stage"] for entry in listed] == ["production"]
+
+    bad = c.post(f"/api/v1/projects/{pid}/artifacts/{item['id']}/promote",
+                 json={"stage": "shipped"})
+    assert bad.status_code == 400
+
+
+def test_promotion_can_require_a_finished_eval_run(client):
+    c, project, db_path = client
+    pid = project["id"]
+    item = _artifact(c, pid, name="assistant").json()
+    now = time.time()
+    add(db_path, LlmEvalRun, id="e1", set_id="s1", project_id=pid,
+        state="complete", n_items=3, n_scored=3, mean_score=0.42,
+        created_at=now, ended_at=now)
+    add(db_path, LlmEvalRun, id="e2", set_id="s1", project_id=pid,
+        state="running", n_items=3, n_scored=1, mean_score=0.9,
+        created_at=now)
+
+    failed = c.post(f"/api/v1/projects/{pid}/artifacts/{item['id']}/promote",
+                    json={"stage": "staging", "eval_run": "e1",
+                          "min_score": 0.8})
+    assert failed.status_code == 409
+    assert "mean score" in failed.json()["detail"]
+
+    unfinished = c.post(f"/api/v1/projects/{pid}/artifacts/{item['id']}/promote",
+                        json={"stage": "staging", "eval_run": "e2"})
+    assert unfinished.status_code == 409
+    assert "not complete" in unfinished.json()["detail"]
+
+    passed = c.post(f"/api/v1/projects/{pid}/artifacts/{item['id']}/promote",
+                    json={"stage": "staging", "eval_run": "e1",
+                          "min_score": 0.4})
+    assert passed.status_code == 200, passed.text
+    assert passed.json()["gate"]["mean_score"] == 0.42
+
+
+def test_a_gate_without_a_producing_run_is_refused(client):
+    c, project, _ = client
+    pid = project["id"]
+    item = _artifact(c, pid, name="loose").json()
+    r = c.post(f"/api/v1/projects/{pid}/artifacts/{item['id']}/promote",
+               json={"stage": "production", "metric": "accuracy",
+                     "minimum": 0.5})
+    assert r.status_code == 400
+    assert "producing run" in r.json()["detail"]

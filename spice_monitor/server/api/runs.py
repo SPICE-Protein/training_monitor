@@ -11,7 +11,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from ...auth import rbac
 from ...sources import source_for
 from ...sources.spice import dedup_pathb
-from ...store import audit as audit_store, blobs, media, metrics, runs as runs_store, sweeps as sweeps_store, users as users_store
+from ...store import audit as audit_store, blobs, health as health_store, media, metrics, runs as runs_store, sweeps as sweeps_store, users as users_store
 from ...store.db import row as as_row, rows as as_rows, select_rows
 from ...store.models import Annotation, Run, RunTable
 from .schemas import HeartbeatIn, IngestIn, MetricsIn, RunIn, SessionBeatIn, ShareIn
@@ -240,11 +240,14 @@ async def project_series(pid: str, runs: str = "", keys: str = "",
     for row in rows:
         run = await runs_store.get(conn, row["id"]) or {}
         available = wanted_keys or (await metrics.keys(conn, row["id"]))[:8]
+        provenance = (run.get("config") or {}).get("provenance") or {}
         out.append({
             "id": row["id"], "key": row["key"], "name": row["name"],
             "color": row["color"], "state": row["state"],
             "tags": run.get("tags") or [],
             "summary": run.get("summary") or {},
+            "git_commit": provenance.get("git_commit") or "",
+            "git_dirty": bool(provenance.get("git_dirty")),
             "series": await metrics.series_map(
                 conn, row["id"], available, max(50, min(max_points, 4000))),
         })
@@ -378,6 +381,19 @@ async def heartbeat(run_id: str, body: dict = Body(default_factory=dict),
     await runs_store.touch(conn, run_id)
     await sweeps_store.maybe_prune_run(conn, run_id)
     await conn.commit()
+
+
+@router.get("/runs/{run_id}/health")
+async def run_health(run_id: str, open_only: bool = False,
+                     who: rbac.Principal = Depends(principal),
+                     conn: AsyncSession = Depends(db)):
+    """Health findings for one run, newest first.
+
+    Only the background scheduler writes these; reading is enough for the
+    run page and for a script that wants to poll before opening the UI.
+    """
+    await _run(conn, who, run_id)
+    return {"events": await health_store.for_run(conn, run_id, open_only)}
 
 
 @router.get("/projects/{pid}/logs")

@@ -87,6 +87,7 @@ GET  /runs/{rid}/metrics | /tables | /tables/{kind} | /media | /annotations
 GET/POST /api/v1/runs/{rid}/shares           read grants
 DELETE /shares/{user_id}
 GET  /api/v1/runs/{rid}/artifacts            inputs and outputs recorded for the run
+GET  /api/v1/runs/{rid}/health               open or all health findings
 GET  /api/v1/projects/{pid}/series           several runs at once, for the compare view
 GET  /api/v1/media/{id}
 GET  /api/v1/projects/{pid}/logs
@@ -101,6 +102,7 @@ first 16 metric names.
 ```text
 GET/POST /api/v1/projects/{pid}/artifacts    versions; /upload takes raw bytes
 GET  /api/v1/projects/{pid}/artifacts/{aid}/lineage
+POST /projects/{pid}/artifacts/{aid}/promote          stage, optional metric/eval gate
 POST/DELETE /projects/{pid}/artifacts/{aid}/links
 PUT/DELETE /projects/{pid}/artifacts/{aid}/aliases/{alias}
 GET  /api/v1/projects/{pid}/aliases/{name}/{alias}   resolves a moving label

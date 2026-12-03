@@ -51,7 +51,8 @@
 			]);
 			runs = runList.runs;
 			layout = doc.doc;
-			run = runs[0] ?? null;
+			const wanted = page.url.searchParams.get('run') ?? '';
+			run = runs.find((r) => r.id === wanted || r.key === wanted) ?? runs[0] ?? null;
 			const overlayIds = (page.url.searchParams.get('runs') ?? '')
 				.split(',')
 				.filter((id) => runs.some((r) => r.id === id));

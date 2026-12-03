@@ -30,6 +30,26 @@ class Artifact(Base):
     created_at: Mapped[float] = mapped_column(Float, nullable=False)
 
 
+class ArtifactStage(Base):
+    """The lifecycle stage of one artifact version.
+
+    The stage sits in its own table so `create_all` adds it to an existing
+    database without altering `artifacts`, and so moving a version through
+    staging does not rewrite the version row.
+    """
+    __tablename__ = "artifact_stages"
+    __table_args__ = (
+        Index("artifact_stages_project", "project_id", "stage"),
+    )
+
+    artifact_id: Mapped[str] = mapped_column(Text, primary_key=True)
+    project_id: Mapped[str] = mapped_column(Text, nullable=False)
+    stage: Mapped[str] = mapped_column(Text, nullable=False, server_default="")
+    note: Mapped[str] = mapped_column(Text, nullable=False, server_default="")
+    updated_by: Mapped[str | None] = mapped_column(Text)
+    updated_at: Mapped[float] = mapped_column(Float, nullable=False)
+
+
 class ArtifactLink(Base):
     __tablename__ = "artifact_links"
     __table_args__ = (Index("artifact_links_run", "run_id"),)

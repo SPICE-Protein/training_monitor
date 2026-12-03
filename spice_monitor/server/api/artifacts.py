@@ -7,8 +7,9 @@ from fastapi import APIRouter, Depends, HTTPException, Request
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 from ...auth import rbac
-from ...store import artifacts as artifacts_store, blobs
-from .schemas import ArtifactIn, ArtifactLinkIn
+from ...store import (artifacts as artifacts_store, audit as audit_store,
+                      blobs, evals as evals_store, runs as runs_store)
+from .schemas import ArtifactIn, ArtifactLinkIn, ArtifactPromoteIn
 from .access import _project, _run, _run_by_name, db, principal
 
 ARTIFACT_MAX_BYTES = 64 * 1024 * 1024
@@ -119,6 +120,61 @@ async def get_artifact(pid: str, aid: str,
         raise HTTPException(404, "artifact not found")
     item["links"] = await _artifact_links(conn, who, aid)
     return item
+
+
+@router.post("/projects/{pid}/artifacts/{aid}/promote")
+async def promote_artifact(pid: str, aid: str, body: ArtifactPromoteIn,
+                           who: rbac.Principal = Depends(principal),
+                           conn: AsyncSession = Depends(db)):
+    """Move a version to a lifecycle stage, optionally behind a gate.
+
+    The gate reads the producing run's summary metric or a finished LLM eval
+    run, so "production" can mean "beat this number", not "someone clicked".
+    """
+    await _project(conn, who, pid, "manage")
+    item = await _artifact(conn, who, aid)
+    if item["project_id"] != pid:
+        raise HTTPException(404, "artifact not found")
+    stage = (body.stage or "").strip().lower()
+    if stage not in artifacts_store.STAGES:
+        raise HTTPException(
+            400, f"stage must be one of {', '.join(artifacts_store.STAGES)}")
+
+    gate: dict = {}
+    if body.metric:
+        if not item.get("run_id"):
+            raise HTTPException(400, "this artifact has no producing run to gate on")
+        run = await runs_store.get(conn, item["run_id"])
+        value = ((run or {}).get("summary") or {}).get(body.metric)
+        if isinstance(value, bool) or not isinstance(value, (int, float)):
+            raise HTTPException(
+                409, f"the producing run has no numeric {body.metric!r}")
+        if body.minimum is not None and value < body.minimum:
+            raise HTTPException(
+                409, f"gate failed: {body.metric} is {value:g}, below {body.minimum:g}")
+        if body.maximum is not None and value > body.maximum:
+            raise HTTPException(
+                409, f"gate failed: {body.metric} is {value:g}, above {body.maximum:g}")
+        gate.update(metric=body.metric, value=float(value))
+    if body.eval_run:
+        run = await evals_store.get_run(conn, body.eval_run)
+        if run is None or run["project_id"] != pid:
+            raise HTTPException(404, "eval run not found")
+        if run["state"] != "complete":
+            raise HTTPException(409, f"eval run is {run['state']}, not complete")
+        mean = run.get("mean_score")
+        if mean is None:
+            raise HTTPException(409, "the eval run has no scored results")
+        if body.min_score is not None and mean < body.min_score:
+            raise HTTPException(
+                409, f"gate failed: mean score is {mean:g}, below {body.min_score:g}")
+        gate.update(eval_run=body.eval_run, mean_score=float(mean))
+    await artifacts_store.set_stage(conn, pid, aid, stage, note=body.note,
+                                    updated_by=who.user_id)
+    await audit_store.write(conn, who.user_id, "artifact.promote", aid,
+                            {"stage": stage, "note": body.note, **gate})
+    await conn.commit()
+    return {"artifact_id": aid, "stage": stage, "gate": gate}
 
 
 @router.get("/projects/{pid}/artifacts/{aid}/lineage")

@@ -57,6 +57,7 @@ def create_app(db_path: str, frontend_dir: str | None = None,
                                              name="source-watcher"))
         await _resume_graph_runs(app)
         await _resume_exec_jobs(app)
+        from ..exec.health import HealthScheduler
         from ..exec.refill import RefillScheduler
 
         async def start_refill_job(conn, project, spec):
@@ -65,6 +66,9 @@ def create_app(db_path: str, frontend_dir: str | None = None,
         tasks.append(asyncio.create_task(
             RefillScheduler(app.state.db_path, start_refill_job).run_forever(),
             name="refill-scheduler"))
+        tasks.append(asyncio.create_task(
+            HealthScheduler(app.state.db_path).run_forever(),
+            name="health-scheduler"))
         try:
             yield
         finally:

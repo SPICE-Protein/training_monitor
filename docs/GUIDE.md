@@ -24,6 +24,7 @@ The [README](../README.md) covers the product, quick start and deployment. This 
   - [The monitor's SSH key](#the-monitors-ssh-key)
   - [Unattended refill](#unattended-refill)
   - [Placement](#placement)
+  - [Run health](#run-health)
 - [Workflows](#workflows)
   - [Flows](#flows)
   - [Run DAGs](#run-dags)
@@ -117,6 +118,8 @@ run.finish()
 Points spool to a local file and post from a background thread. If the server is unreachable nothing blocks and nothing is lost; the spool is retried on the next flush. Create the token from the project page or the tokens page; an ingest token can write and cannot read.
 
 `log_image` posts one file as the raw request body, so the client stays stdlib-only. Bytes are stored once by sha256 next to the database and the row keeps the key and step, which is what the media panel and the run page show. Files are not spooled: a failed upload loses that file and nothing else.
+
+`init` records provenance in the run config: the git commit, branch and dirty flag of the working directory, the host, platform and Python version, the launch command, and torch's version, CUDA build and GPU names when torch is installed. Secret-looking command flags (`--token`, `--api-key=...`) are redacted before the command is stored. The run page shows a Provenance card, and the compare view warns when the selected runs span different commits or include a dirty tree. Pass `capture_provenance=False`, or put your own `provenance` object in `config`, when the automatic capture is not what you want.
 
 `training_monitor_client` is the same client as an installable package, for hosts that can take a dependency. It lives in its own repository next to this one. It uses httpx, exposes a sync `Run` and an awaitable `AsyncRun`, keeps the same JSONL spool and retry policy, and carries the three framework callbacks. `spice_track.py` stays for kernels that can only copy one file into the working directory.
 
@@ -254,6 +257,8 @@ The tools the token lacks a scope for still appear in the list and fail with the
 
 A new project starts with summary numbers, a line chart of its first metrics, the run list and a log tail. Creating a project with kind `spice-posttrain` seeds a different layout: Q curves, survivors, environment lines, the coverage heatmap and the candidate table. Both are ordinary layouts you can edit afterwards, and any layout can be opened as `/wall/<project>`.
 
+The wall follows the run in `?run=`: give a run id or key and its panels read that run, otherwise the project's most recently updated run is used. `?runs=id1,id2` overlays extra runs on the line panels, so a wall can pin one run and compare it with others. The Wall button on the project page carries the run that is selected there.
+
 Panels you can add, resize and save per project include summary numbers, lines, scatter, histogram, 3D metric cloud, grid heatmap, tables, log tail, images, audio, video, HTML, 3D models, molecular structures and an alert lane. The same layout serves as a wall display.
 
 Panels fall back to what the run actually has. A line panel with no keys plots the run's first metrics, the summary panel reads the run summary, a table panel with no kind shows the first table, and a heatmap uses the first two columns. That is why one layout works for two unrelated projects.
@@ -348,11 +353,33 @@ Progression and placement are separate. The flow or run DAG decides what happens
 
 `GET /api/v1/projects/{pid}/placements?hours=4` returns every candidate with its estimate and whether it is eligible, cheapest queue-adjusted option first. `POST .../placements/choose` takes a capability list, a session length and an optional budget, and returns one choice or 409 when nothing fits. A project with no `placements` block falls back to its single adapter, and the watch-only adapter is never chosen. When a project does list candidates, both an exec job and a run DAG session node resolve one before building the adapter; if none is eligible the job or node is refused instead of silently using the default hardware.
 
+### Run health
+
+The executor only sees session boundaries, so a process that is alive but no longer learning looks healthy until someone opens the dashboard. The server checks each running run once a minute and raises at most one finding per kind:
+
+| Kind | Default rule | What it means |
+|---|---|---|
+| `stalled` | no heartbeat for 30 minutes | the trainer stopped reporting but the job still says running |
+| `nan` | the last 3 loss points are not finite | the loss went NaN or infinite |
+| `diverged` | latest loss is 4× the run minimum, after 20 points | training is climbing away from its best value |
+
+The metric defaults to the first key containing `loss`; name one explicitly with `health.metric`. Detection reads only the newest rows of that series, so a long run costs the same as a short one. A project opts out with `"health": {"enabled": false}` and tunes the thresholds in the same block:
+
+```json
+{"health": {"stale_minutes": 20, "nan_streak": 4, "loss_factor": 6,
+            "min_points": 50, "metric": "train/loss",
+            "auto_cancel": ["stalled"]}}
+```
+
+A finding is raised once, not every minute. It resolves when the next check no longer sees it and alerts again only if it recurs; a finished or stopped run cannot keep a finding open. Each new finding writes an annotation and alerts the global channels, unless a flow with a matching trigger (`run.stalled`, `run.diverged`, `run.nan`) exists, in which case the flow owns the message and its own annotations and notifications are applied. A health-triggered flow records a flow run like any other, but its decision is not executed.
+
+`auto_cancel` is off by default. When it names a kind (or is `true`), the active job is canceled, but only if this run is in that job's queue: one bad run must not stop a healthy sibling. `GET /api/v1/runs/{rid}/health` returns the findings, and the run page shows the open ones above the tabs.
+
 ## Workflows
 
 ### Flows
 
-A flow is `{nodes, edges}` and runs on one trigger: `harvest.done`, `session.failed`, `run.finished`, `manual`.
+A flow is `{nodes, edges}` and runs on one trigger: `harvest.done`, `session.failed`, `run.finished`, `run.stalled`, `run.diverged`, `run.nan`, `manual`.
 
 | Node | What it does |
 | --- | --- |
@@ -537,6 +564,15 @@ Each artifact links to the runs that consumed or produced it. The lineage view w
 
 Aliases are moving labels scoped to one artifact name: `PUT .../artifacts/{aid}/aliases/best` points `best` at that version, and setting it again on another version moves the label. `GET .../aliases/model/best` resolves it. Aliases live in their own table, so deleting a version removes the labels that pointed at it.
 
+Stages describe where a version stands in its lifecycle: `candidate`, `staging`, `production` or `archived`. A new version has no stage until someone moves it with `POST /api/v1/projects/{pid}/artifacts/{aid}/promote` or the **Stage** action on the registry page. Promotion can carry a gate, so `production` means a number was met, not only that a button was clicked. A metric gate reads the producing run's summary, a score gate reads a finished LLM eval run, and both can be combined:
+
+```json
+{"stage": "production", "metric": "accuracy", "minimum": 0.92,
+ "eval_run": "<eval run id>", "min_score": 0.8, "note": "beats v3"}
+```
+
+A failed gate returns 409 and leaves the stage unchanged. The registry page filters by stage, shows it beside every version, and records each promotion in the audit trail.
+
 A version from another project can be linked to a run here, so a shared corpus lives once and every consumer records it as an input. Link it from the consuming project's side with `POST /api/v1/projects/{pid}/artifacts/{aid}/links` and `role: input`; the caller needs read access to the artifact's project, and claiming it as an output needs write access there. Readers who cannot see the other project get the run without that artifact and cannot open its lineage.
 
 The run page shows the inputs and outputs recorded against it. The registry page filters by name and kind, shows every version with its links, and deletes an entry without touching the runs.
@@ -641,7 +677,7 @@ uv run pytest -q
 
 The client package lives in its own repository with its own suite. Its contract test runs against this app when `spice_monitor` is installed in the same environment.
 
-The suite covers the rerun rule in both watchers, byte offsets and partial lines, scrypt and token handling, role overrides, run-level read grants and their limits, expression and Lua sandboxing, the default flows, the stale-checkpoint guard, the executor loop against a fake adapter, media types for the 3D viewers, the run DAG state machine, artifact versions, aliases and cross-project links, dataset versions, report snapshots and their standalone HTML export, placement ranking and budget refusal, sweep expansion, claiming, Bayesian suggestions to the budget, early stop on a stalled or met objective, live pruning against the finished median, successive-halving promotion to a larger budget, external suggesters and executor linkage, admission quotas and backoff, audit writes and their administrator-only read, MLflow, W&B and SwanLab imports, LLM trace roll-up, human scoring, command judges and evaluation sets, OIDC login with a fake provider, SCIM user and group provisioning, flow replay, and the HTTP surface through FastAPI's test client. Event parsing is tested twice: against hand-built TFRecord bytes and against event files written by PyTorch, Lightning and a HuggingFace Trainer (checked in under `tests/fixtures/tensorboard`, regenerated by `tools/make_event_fixtures.py`). Lua tests skip when `lupa` is not installed.
+The suite covers the rerun rule in both watchers, byte offsets and partial lines, scrypt and token handling, role overrides, run-level read grants and their limits, expression and Lua sandboxing, the default flows, the stale-checkpoint guard, the executor loop against a fake adapter, media types for the 3D viewers, the run DAG state machine, artifact versions, aliases, lifecycle stages and promotion gates, cross-project links, dataset versions, run health thresholds and their dedup, provenance capture and secret redaction, report snapshots and their standalone HTML export, placement ranking and budget refusal, sweep expansion, claiming, Bayesian suggestions to the budget, early stop on a stalled or met objective, live pruning against the finished median, successive-halving promotion to a larger budget, external suggesters and executor linkage, admission quotas and backoff, audit writes and their administrator-only read, MLflow, W&B and SwanLab imports, LLM trace roll-up, human scoring, command judges and evaluation sets, OIDC login with a fake provider, SCIM user and group provisioning, flow replay, and the HTTP surface through FastAPI's test client. Event parsing is tested twice: against hand-built TFRecord bytes and against event files written by PyTorch, Lightning and a HuggingFace Trainer (checked in under `tests/fixtures/tensorboard`, regenerated by `tools/make_event_fixtures.py`). Lua tests skip when `lupa` is not installed.
 
 The built front end can be walked in a headless browser, which fails on any console or page error and writes screenshots to `build/debug`:
 

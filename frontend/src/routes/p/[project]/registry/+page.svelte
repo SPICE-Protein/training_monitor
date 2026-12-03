@@ -13,6 +13,13 @@
 	import { GitBranch, Package, Trash2, Upload } from 'lucide-svelte';
 
 	const KINDS = ['file', 'model', 'dataset', 'figure', 'checkpoint', 'report'];
+	const STAGES = ['candidate', 'staging', 'production', 'archived'];
+	const stageTones: Record<string, 'muted' | 'info' | 'success' | 'warning'> = {
+		candidate: 'muted',
+		staging: 'info',
+		production: 'success',
+		archived: 'warning'
+	};
 
 	type Lineage = {
 		nodes: { id: string; type: string; label: string; version?: number; kind?: string; state?: string }[];
@@ -24,6 +31,20 @@
 	let error = $state('');
 	let query = $state('');
 	let kindFilter = $state('');
+	let stageFilter = $state('');
+	let promoteOpen = $state(false);
+	let promoteTarget = $state<Artifact | null>(null);
+	let promote = $state({
+		stage: 'staging',
+		metric: '',
+		minimum: '',
+		maximum: '',
+		eval_run: '',
+		min_score: '',
+		note: ''
+	});
+	let promoteError = $state('');
+	let promoteBusy = $state(false);
 	let registerOpen = $state(false);
 	let lineageOpen = $state(false);
 	let lineage = $state<Lineage | null>(null);
@@ -38,6 +59,7 @@
 	const filtered = $derived(
 		items.filter((item) => {
 			if (kindFilter && item.kind !== kindFilter) return false;
+			if (stageFilter && item.stage !== stageFilter) return false;
 			const q = query.trim().toLowerCase();
 			return !q || `${item.name} ${item.uri} ${item.run_id ?? ''}`.toLowerCase().includes(q);
 		})
@@ -149,6 +171,57 @@
 		}
 	}
 
+	function openPromote(item: Artifact) {
+		promoteTarget = item;
+		promoteError = '';
+		promote = {
+			stage: item.stage === 'production' ? 'archived' : 'staging',
+			metric: '',
+			minimum: '',
+			maximum: '',
+			eval_run: '',
+			min_score: '',
+			note: ''
+		};
+		promoteOpen = true;
+	}
+
+	async function submitPromote() {
+		if (!project || !promoteTarget) return;
+		promoteBusy = true;
+		promoteError = '';
+		try {
+			const number = (value: string, label: string) => {
+				if (value.trim() === '') return null;
+				const parsed = Number(value);
+				if (!Number.isFinite(parsed)) throw new Error(`${label} must be a number`);
+				return parsed;
+			};
+			const minimum = number(promote.minimum, 'Minimum');
+			const maximum = number(promote.maximum, 'Maximum');
+			const minScore = number(promote.min_score, 'Minimum mean score');
+			await api.post(
+				`/api/v1/projects/${project.id}/artifacts/${promoteTarget.id}/promote`,
+				{
+					stage: promote.stage,
+					metric: promote.metric.trim(),
+					minimum,
+					maximum,
+					eval_run: promote.eval_run.trim(),
+					min_score: minScore,
+					note: promote.note.trim()
+				}
+			);
+			promoteOpen = false;
+			promoteTarget = null;
+			await load();
+		} catch (err) {
+			promoteError = apiErrorMessage(err);
+		} finally {
+			promoteBusy = false;
+		}
+	}
+
 	load();
 </script>
 
@@ -174,6 +247,10 @@
 			<option value="">every kind</option>
 			{#each KINDS as kind (kind)}<option value={kind}>{kind}</option>{/each}
 		</Select>
+		<Select bind:value={stageFilter} class="h-8 w-40">
+			<option value="">every stage</option>
+			{#each STAGES as stage (stage)}<option value={stage}>{stage}</option>{/each}
+		</Select>
 		<Badge tone="muted">{filtered.length} versions</Badge>
 	</div>
 
@@ -186,6 +263,7 @@
 							<th class="px-4 py-2 font-medium">Version</th>
 							<th class="px-3 py-2 font-medium">Aliases</th>
 							<th class="px-3 py-2 font-medium">Kind</th>
+							<th class="px-3 py-2 font-medium">Stage</th>
 							<th class="px-3 py-2 font-medium">Produced by</th>
 							<th class="px-3 py-2 font-medium">Used by</th>
 							<th class="px-3 py-2 font-medium">URI</th>
@@ -216,6 +294,13 @@
 									</div>
 								</td>
 								<td class="px-3 py-2"><Badge tone="muted">{item.kind}</Badge></td>
+								<td class="px-3 py-2">
+									{#if item.stage}
+										<Badge tone={stageTones[item.stage] ?? 'muted'}>{item.stage}</Badge>
+									{:else}
+										<span class="text-muted-foreground">—</span>
+									{/if}
+								</td>
 								<td class="px-3 py-2 font-mono text-[11px]">
 									{#if item.run_id}
 										{@const producer = (item.links ?? []).find((link) => link.role === 'output')}
@@ -235,6 +320,7 @@
 								<td class="px-3 py-2 text-muted-foreground">{ago(item.created_at)}</td>
 								<td class="px-4 py-2">
 									<div class="flex justify-end gap-1">
+										<Button variant="ghost" size="sm" title="Move to a lifecycle stage" onclick={() => openPromote(item)}>Stage</Button>
 										<Button variant="ghost" size="icon" title="Lineage" onclick={() => showLineage(item)}><GitBranch size={13} /></Button>
 										<Button variant="ghost" size="icon" title="Delete" onclick={() => remove(item)}><Trash2 size={13} /></Button>
 									</div>
@@ -296,6 +382,54 @@
 	<footer class="mt-4 flex justify-end gap-2">
 		<Button variant="ghost" onclick={() => (registerOpen = false)}>Cancel</Button>
 		<Button onclick={submit} disabled={busy || !form.name.trim()}>{busy ? 'Saving…' : 'Register'}</Button>
+	</footer>
+</Dialog>
+
+<Dialog
+	bind:open={promoteOpen}
+	title={promoteTarget ? `Stage ${promoteTarget.name} v${promoteTarget.version}` : 'Stage'}
+	description="Candidate, staging, production or archived. A gate reads the producing run's summary metric or a finished eval run; a failed gate leaves the stage unchanged."
+>
+	<div class="space-y-2">
+		<div class="grid grid-cols-2 gap-2">
+			<div>
+				<Label for="pstage">Stage</Label>
+				<Select id="pstage" bind:value={promote.stage}>
+					{#each STAGES as stage (stage)}<option value={stage}>{stage}</option>{/each}
+				</Select>
+			</div>
+			<div>
+				<Label for="pmetric">Gate metric (optional)</Label>
+				<Input id="pmetric" bind:value={promote.metric} placeholder="best_q" />
+			</div>
+			<div>
+				<Label for="pmin">Minimum</Label>
+				<Input id="pmin" type="number" bind:value={promote.minimum} placeholder="≥" />
+			</div>
+			<div>
+				<Label for="pmax">Maximum</Label>
+				<Input id="pmax" type="number" bind:value={promote.maximum} placeholder="≤" />
+			</div>
+			<div>
+				<Label for="peval">Eval run id (optional)</Label>
+				<Input id="peval" bind:value={promote.eval_run} placeholder="mean score gate" />
+			</div>
+			<div>
+				<Label for="pscore">Minimum mean score</Label>
+				<Input id="pscore" type="number" bind:value={promote.min_score} placeholder="≥" />
+			</div>
+		</div>
+		<div>
+			<Label for="pnote">Note</Label>
+			<Input id="pnote" bind:value={promote.note} placeholder="why this version moves" />
+		</div>
+		{#if promoteError}<p class="text-xs text-destructive">{promoteError}</p>{/if}
+	</div>
+	<footer class="mt-4 flex justify-end gap-2">
+		<Button variant="ghost" onclick={() => (promoteOpen = false)}>Cancel</Button>
+		<Button onclick={submitPromote} disabled={promoteBusy}>
+			{promoteBusy ? 'Checking…' : 'Set stage'}
+		</Button>
 	</footer>
 </Dialog>
 
