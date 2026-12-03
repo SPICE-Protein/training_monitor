@@ -12,7 +12,7 @@ from __future__ import annotations
 # preset flow and existing saved flows use it.
 ACTIONS = ["continue", "next_target", "next_protein", "retry", "stop",
            "patch_spec", "annotate", "notify", "blacklist"]
-TRIGGERS = ["harvest.done", "session.failed", "run.finished", "manual",
+TRIGGERS = ["session.done", "harvest.done", "session.failed", "run.finished", "manual",
             "run.stalled", "run.diverged", "run.nan"]
 PORTS = {"condition": ["true", "false"], "lua": ["out"]}
 
@@ -30,7 +30,7 @@ NODE_TYPES = [
         "title": "Condition",
         "description": "Boolean expression over ctx. Branches on true and false.",
         "fields": [{"name": "expr", "label": "Expression", "type": "expr",
-                    "placeholder": "ctx.last_q > 0.8 and ctx.survivors > 0"}],
+                    "placeholder": "ctx.next_step < ctx.max_steps"}],
         "ports_out": ["true", "false"],
     },
     {

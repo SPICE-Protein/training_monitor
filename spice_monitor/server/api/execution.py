@@ -111,7 +111,11 @@ async def get_job(job_id: str, who: rbac.Principal = Depends(principal),
         .where(RunSession.run_id.in_(
             select(Run.id).where(Run.project_id == item["project_id"])))
         .order_by(RunSession.started_at.desc()).limit(200))
-    return {"job": item, "sessions": as_rows(found)}
+    sessions = as_rows(found)
+    for session in sessions:
+        # The column predates the generic name; the API speaks the new one.
+        session["session_state"] = session.pop("harvest_state", "")
+    return {"job": item, "sessions": sessions}
 
 
 @router.post("/exec/jobs/{job_id}/actions")

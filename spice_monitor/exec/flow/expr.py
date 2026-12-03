@@ -2,7 +2,7 @@
 
 """Condition expressions without `eval`.
 
-`ctx.last_q > 0.8 and ctx.survivors == 0` is parsed with `ast` and walked with
+`ctx.next_step < ctx.max_steps and ctx.failures == 0` is parsed with `ast` and walked with
 a whitelist: names, comparisons, boolean and arithmetic operators, attribute
 and subscript access, and a few pure builtins. Anything else raises
 `ValueError`, so a graph cannot smuggle arbitrary code through a condition.

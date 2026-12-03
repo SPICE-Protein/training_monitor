@@ -62,10 +62,10 @@
 		</div>
 		<div class="max-w-md">
 			<h1 class="text-3xl font-semibold leading-tight tracking-tight">
-				Watch every lineage, from the first episode to the last checkpoint.
+				Watch every run, from the first step to the last checkpoint.
 			</h1>
 			<p class="mt-4 text-sm leading-relaxed text-muted-foreground">
-				Live metrics, harvest decisions and a visual flow editor for post-training runs, across teams and projects.
+				Live metrics, automated next-step decisions and a visual flow editor for training runs, across teams and projects.
 			</p>
 		</div>
 		<p class="text-xs text-muted-foreground/60">Self-hosted. Your data stays on your server.</p>

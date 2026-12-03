@@ -71,23 +71,24 @@ def test_login_is_rate_limited(client):
 def test_a_new_project_gets_the_default_flows(client):
     made = _project(client)
     flows = client.get(f"/api/v1/projects/{made['id']}/flows").json()["flows"]
-    assert {f["name"] for f in flows} == {"harvest", "failed"}
+    assert {f["name"] for f in flows} == {"session", "failed"}
 
 
 def test_a_recorded_flow_run_replays_to_the_same_decision(client):
     project = _project(client)
     pid = project["id"]
-    flow = client.get(f"/api/v1/projects/{pid}/flows").json()["flows"][0]
-    ctx = {"event": "harvest.done", "next_ep": 4, "max_episodes": 10,
-           "failures": 0, "tag": "1hyq"}
+    flows = client.get(f"/api/v1/projects/{pid}/flows").json()["flows"]
+    flow = next(f for f in flows if f["name"] == "session")
+    ctx = {"event": "session.done", "next_step": 4, "max_steps": 10,
+           "failures": 0, "target": "1hyq"}
     decision = client.post(f"/api/v1/projects/{pid}/flows/{flow['id']}/dry-run",
                            json={"ctx": ctx}).json()["decision"]
     add(client.app.state.db_path, FlowRun, id="fr", flow_id=flow["id"],
-        project_id=pid, trigger="harvest.done", ctx=json.dumps(ctx),
+        project_id=pid, trigger="session.done", ctx=json.dumps(ctx),
         result=json.dumps(decision), status="complete", started_at=0,
         ended_at=1)
     got = client.get("/api/v1/flow-runs/fr").json()
-    assert got["ctx"]["next_ep"] == 4
+    assert got["ctx"]["next_step"] == 4
     replay = client.post("/api/v1/flow-runs/fr/replay",
                           headers={"Content-Type": "application/json"}).json()
     assert replay["match"] is True
@@ -102,7 +103,7 @@ def test_harvest_flow_dry_run_uses_the_context(client):
     assert r.json()["decision"]["decision"] == "continue"
     r = client.post(f"/api/v1/projects/{made['id']}/flows/{made['flow_id']}/dry-run",
                     json={"ctx": {"next_ep": 20, "max_episodes": 20}})
-    assert r.json()["decision"]["decision"] == "next_protein"
+    assert r.json()["decision"]["decision"] == "next_target"
 
 
 def test_a_rerun_episode_is_kept_over_http(client):
@@ -517,7 +518,7 @@ def test_graph_create_validate_run_and_list(client):
     pid = _project(client)["id"]
     catalog = client.get("/api/v1/graphs/nodes").json()["nodes"]
     assert [node["type"] for node in catalog] == [
-        "run", "session", "eval", "harvest", "condition", "merge", "note"]
+        "run", "session", "eval", "state", "condition", "merge", "note"]
 
     bad = client.post(f"/api/v1/projects/{pid}/graphs", json={
         "name": "broken",

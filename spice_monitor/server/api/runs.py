@@ -10,7 +10,7 @@ from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 from ...auth import rbac
 from ...sources import source_for
-from ...sources.spice import dedup_pathb
+from .. import table_views
 from ...store import audit as audit_store, blobs, health as health_store, media, metrics, runs as runs_store, sweeps as sweeps_store, users as users_store
 from ...store.db import row as as_row, rows as as_rows, select_rows
 from ...store.models import Annotation, Run, RunTable
@@ -84,13 +84,13 @@ async def ingest_heartbeat(pid: str, body: HeartbeatIn,
 @router.post("/projects/{pid}/ingest/session", status_code=204)
 async def ingest_session(pid: str, body: SessionBeatIn, request: Request,
                          conn: AsyncSession = Depends(db)):
-    """One episode of progress from a session that is still running.
+    """Progress from a session that is still running.
 
-    A Kaggle session cannot be read until it is harvested, so the training
-    loop posts its own heartbeat per episode. That code predates this API and
-    sends the token as `X-Auth-Token`; a Bearer token is accepted too. The
-    points use the metric names the harvest writes, so the live sample is
-    replaced by the full row at the same step when the session ends.
+    A remote kernel cannot be read until its output is collected, so the training
+    loop posts its own heartbeat. The generic payload is target, step and a
+    metrics map; the older SPICE payload (tag, ep, named fields) is mapped
+    onto the same run. The live sample is replaced by the full row at the
+    same step when the session ends.
     """
     plaintext = request.headers.get("X-Auth-Token", "")
     if not plaintext:
@@ -102,32 +102,43 @@ async def ingest_session(pid: str, body: SessionBeatIn, request: Request,
     who = await _token_principal(conn, plaintext)
     await _project(conn, who, pid, "ingest")
 
-    run_id = await runs_store.upsert(conn, pid, body.tag,
-                                     name=body.tag.upper(), state="running",
+    key = (body.target or body.tag).strip()
+    if not key:
+        raise HTTPException(422, "target is required")
+    step = body.step or body.ep
+    run_id = await runs_store.upsert(conn, pid, key,
+                                     name=key.upper(), state="running",
                                      adapter="kaggle")
     now = time.time()
-    values = [("b_q_mean", body.q_mean), ("site_q_mean", body.q_site_mean),
-              ("fit_best", body.fit_best), ("fit_mean", body.fit_mean),
-              ("n_survivors", body.n_survivors),
-              ("b_steps_mean", body.steps_mean)]
+    values = list(body.metrics.items())
+    values += [("b_q_mean", body.q_mean), ("site_q_mean", body.q_site_mean),
+               ("fit_best", body.fit_best), ("fit_mean", body.fit_mean),
+               ("n_survivors", body.n_survivors),
+               ("b_steps_mean", body.steps_mean)]
     env = {}
     if body.env and len(body.env) == 3:
         env = {"ph": body.env[0], "temp": body.env[1],
                "ionic": body.env[2]}
         values += [("env_ph", body.env[0]), ("env_temp", body.env[1]),
                    ("env_ionic", body.env[2])]
-    points = [(key, float(body.ep), 0, value, body.ts or now)
-              for key, value in values if value is not None]
+    points = [(name, float(step), 0, float(value), body.ts or now)
+              for name, value in values if value is not None]
     await metrics.log_points(conn, run_id, points)
 
     run = await runs_store.get(conn, run_id) or {}
     summary = run.get("summary") or {}
-    patch = {"status": "running",
-             "episodes": max(int(summary.get("episodes") or 0), body.ep + 1),
-             "last_q": body.q_mean, "last_fit": body.fit_best,
-             "last_survivors": body.n_survivors}
-    if body.max_episodes:
-        patch["max_episodes"] = body.max_episodes
+    done = max(int(summary.get("steps") or summary.get("episodes") or 0),
+               step + 1)
+    patch = {"status": "running", "steps": done, "episodes": done}
+    for name in ("last_q", "last_fit", "last_survivors"):
+        source = {"last_q": body.q_mean, "last_fit": body.fit_best,
+                  "last_survivors": body.n_survivors}[name]
+        if source is not None:
+            patch[name] = source
+    budget = body.max_steps or body.max_episodes
+    if budget:
+        patch["max_steps"] = budget
+        patch["max_episodes"] = budget
     if env:
         patch["last_env"] = env
     best = summary.get("best_q")
@@ -276,10 +287,8 @@ async def run_table(run_id: str, kind: str,
     if row is None:
         return {"header": [], "rows": []}
     header, rows = json.loads(row["header"]), json.loads(row["rows"])
-    if kind.startswith("pathb"):
-        # Same rule as the run summary: one row per (episode, mutation), so
-        # the table cannot show more candidates than the card counts.
-        rows = dedup_pathb(header, rows)
+    # A profile that publishes repeated rows can normalise its table.
+    rows = table_views.apply(kind, header, rows)
     return {"header": header, "rows": rows}
 
 

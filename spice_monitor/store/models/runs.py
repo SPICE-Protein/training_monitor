@@ -59,7 +59,9 @@ class RunSession(Base):
     started_at: Mapped[float | None] = mapped_column(Float)
     ended_at: Mapped[float | None] = mapped_column(Float)
     gpu_hours: Mapped[float | None] = mapped_column(Float)
-    harvest_state: Mapped[str] = mapped_column(Text, nullable=False, server_default="")
+    # The column keeps its old name so an existing database opens unchanged.
+    session_state: Mapped[str] = mapped_column("harvest_state", Text,
+                                               nullable=False, server_default="")
     notes: Mapped[str] = mapped_column(Text, nullable=False, server_default="")
 
 

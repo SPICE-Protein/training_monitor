@@ -69,6 +69,23 @@ def test_harvest_flow_matches_the_supervisor():
     assert move["decision"] == "next_protein"
 
 
+def test_next_target_sets_the_decision():
+    # The generic name must reach the executor; a node that only lands in
+    # `actions` leaves the decision empty and the executor continues.
+    doc = {
+        "nodes": [
+            {"id": "t", "type": "trigger", "data": {"event": "manual"}},
+            {"id": "a", "type": "action",
+             "data": {"action": "next_target", "value": {"reason": "x"}}},
+        ],
+        "edges": [{"id": "e", "source": "t", "target": "a",
+                   "sourceHandle": "out"}],
+    }
+    out = run_graph(doc, {"event": "manual"})
+    assert out["decision"] == "next_target"
+    assert out["actions"][0]["value"] == {"reason": "x"}
+
+
 def test_failed_flow_retries_twice_then_stops():
     flow = _doc(failed_flow())
     assert run_graph(flow, {"event": "session.failed",

@@ -20,8 +20,9 @@ import os
 import re
 import time
 
-from ..store import metrics, runs
-from .csvio import (
+from ...store import metrics, runs
+from .tables import dedup_pathb
+from ...sources.csvio import (
     as_step as _as_step,
     as_value as _as_value,
     ingest_table,
@@ -85,22 +86,6 @@ async def ingest_metrics(conn, project_id: str, run_id: str, path: str) -> int:
         counts[(key, step)] = attempt + 1
         points.append((key, step, attempt, value, now))
     return await metrics.log_points(conn, run_id, points)
-
-
-def dedup_pathb(header: list[str], rows: list[list[str]]) -> list[list[str]]:
-    """One candidate per (episode, mutation); a re-logged candidate keeps the
-    later row. Without the tag column an episode is as far as the key goes, so
-    a row too short to carry a mutation is kept under a positional key."""
-    if not header or "ep" not in header or "mutations" not in header:
-        return rows
-    ie, im = header.index("ep"), header.index("mutations")
-    seen: dict[tuple[str, str], list[str]] = {}
-    for row in rows:
-        if len(row) > max(ie, im):
-            seen[(row[ie], row[im])] = row
-        else:
-            seen[(str(len(seen)), "")] = row
-    return list(seen.values())
 
 
 def _count(pattern: str, directory: str) -> tuple[int, int]:

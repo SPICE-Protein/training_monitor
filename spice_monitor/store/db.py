@@ -5,7 +5,7 @@
 A single deployment serves several teams, so every row that belongs to a
 project carries `project_id`, and every query that can be reached from the
 network filters on it. `runs` uses a uuid primary key with a
-`(project_id, key)` uniqueness constraint: the same protein tag may exist in
+`(project_id, key)` uniqueness constraint: the same run key may exist in
 two projects, and renaming a run must not move its metrics.
 
 One `AsyncSession` belongs to one request or one background task; nothing is

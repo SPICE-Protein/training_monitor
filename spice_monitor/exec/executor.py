@@ -2,22 +2,25 @@
 
 """The refill loop, driven by a flow instead of hardcoded policy.
 
-One protein at a time. Each session: write the job into the state directory,
-version the state dataset, push the kernel, poll until it is terminal,
-harvest, merge with the regression guard, then ask the project's flow what to
-do next. The flow only returns a decision; applying it is the executor's job,
+One target at a time. Each session: prepare state, push the job, poll until
+it is terminal, collect its output, then ask the project's flow what to do
+next. The flow only returns a decision; applying it is the executor's job,
 and an invalid or crashing flow falls back to "keep going".
 
-The loop is a coroutine. Pushing, polling and harvesting are subprocess or
+What a target, a budget and a collected output mean is the profile driver's
+job. This module owns the part every pipeline shares: admission, retries,
+the session row, notifications and the decision loop.
+
+The loop is a coroutine. Pushing, polling and collecting are subprocess or
 SSH work, so each call runs on a worker thread while the loop keeps its
 place; the database work happens between those calls on the event loop.
 """
 from __future__ import annotations
 
 import asyncio
-import csv
 import json
 import os
+import shutil
 import time
 import uuid
 
@@ -31,52 +34,18 @@ from ..store import sweeps as sweeps_store
 from ..store.db import connect
 from ..store.models import Annotation, Flow, RunSession
 from . import policy as exec_policy
+from .drivers import SessionDriver, make, spec_blacklist
 from .flow import notify
 from .flow.defaults import default_for
 from .flow.runtime import FlowError, run_graph
-from .state_store import find_session_root, merge_harvest, read_latest, write_job
-
-HARVEST_PATTERN = (
-    r"(latest\.json|checkpoints/posttrain/(?!buffer\.npz)"
-    r"|data/pseudo_labels/"
-    r"|runs/posttrain/[^/]+/(?:metrics|coverage)\.csv"
-    r"|runs/posttrain/[^/]+/pathb_candidates(?:_failures|_motif_violations)?\.csv"
-    r"|runs/posttrain/[^/]+/explosive_blacklist\.csv)")
 
 
-def metrics_snapshot(state_dir: str, tag: str) -> dict:
-    """Last row of a protein's metrics.csv, read directly.
+def _held_target(held: dict) -> str:
+    """The target a saved session marker belongs to.
 
-    The watcher may be a few seconds behind; the decision needs the numbers
-    from the session that just finished.
+    `target` is the current key; `protein` is its SPICE-era name.
     """
-    path = os.path.join(state_dir, "runs", "posttrain", tag, "metrics.csv")
-    try:
-        with open(path, "r", encoding="utf-8-sig", errors="replace",
-                  newline="") as f:
-            rows = list(csv.reader(f))
-    except OSError:
-        return {}
-    if len(rows) < 2:
-        return {}
-    header, last = rows[0], rows[-1]
-    out = {}
-    for key, cell in zip(header, last):
-        try:
-            value = float(cell)
-        except ValueError:
-            out[key] = cell
-            continue
-        out[key] = None if value != value else value
-    return out
-
-
-def _num(value):
-    try:
-        v = float(value)
-    except (TypeError, ValueError):
-        return None
-    return None if v != v else v
+    return str(held.get("target") or held.get("protein") or "").lower()
 
 
 class JobRunner:
@@ -85,7 +54,8 @@ class JobRunner:
     def __init__(self, db_path: str, project_id: str, job_id: str,
                  adapter, state_store, config: dict, flows: dict[str, dict],
                  poll_s: int = 120, max_sessions: int = 20,
-                 logger=print, project_label: str = ""):
+                 logger=print, project_label: str = "", profile: str = "",
+                 driver: SessionDriver | None = None):
         self.db_path = db_path
         self.project_id = project_id
         self.project_label = project_label or project_id
@@ -97,15 +67,19 @@ class JobRunner:
         self.poll_s = poll_s
         self.max_sessions = max_sessions
         self.log = logger
-        src = (config.get("source") or {})
-        self.build_dir = src.get("build_dir", "")
-        self.state_dir = os.path.join(self.build_dir, "state") if self.build_dir \
-            else os.path.join(os.getcwd(), "state")
-        self.harvest_dir = os.path.join(self.build_dir or os.getcwd(), "harvest")
+        self.profile = profile or str((config or {}).get("profile") or "")
         self.spec = {}
         self.policy = exec_policy.load(config)
         self.trial_run_id = ""
         self.trial_closed = False
+        if driver is None:
+            from ..profiles import registry as profiles
+            kind = profiles.get(self.profile).driver
+            driver = make(kind, db_path=db_path, project_id=project_id,
+                          config=config, spec=self.spec,
+                          state_store=state_store, adapter=adapter,
+                          logger=logger)
+        self.driver = driver
 
     # ------------------------------------------------------------- plumbing
     async def _load_spec(self) -> dict:
@@ -156,79 +130,13 @@ class JobRunner:
         return sid
 
     async def _end_session(self, sid: str, state: str, hours: float,
-                           harvest: str) -> None:
+                           note: str) -> None:
         async with connect(self.db_path) as conn:
             await conn.execute(sql_update(RunSession).where(
                 RunSession.id == sid).values(
                 state=state, ended_at=time.time(), gpu_hours=hours,
-                harvest_state=harvest))
+                session_state=note))
             await conn.commit()
-
-    def _env_for(self, protein: str) -> dict | None:
-        """The environment job.json carries for this protein.
-
-        A project can keep a per-run manifest (the SPICE lineage records its
-        measured pH, temperature and ionic strength there); without one the
-        job-level `env` applies to every session.
-        """
-        env = dict(self.spec.get("env") or {})
-        path = (self.config.get("exec") or {}).get("env_manifest") or ""
-        if path:
-            try:
-                with open(path, encoding="utf-8") as f:
-                    manifest = json.load(f)
-            except (OSError, ValueError):
-                manifest = {}
-            found = manifest.get(protein.lower()) or manifest.get(protein)
-            if isinstance(found, dict):
-                env = {key: found.get(key) for key in
-                       ("ph", "temp", "ionic", "source", "fallback")
-                       if found.get(key) is not None}
-        return env or None
-
-    def _heartbeat(self) -> dict:
-        """Where the session posts its per-episode progress.
-
-        Kaggle exposes nothing until a session ends, so the training loop
-        sends one small JSON per episode. The token lives in a file rather
-        than the project config so it stays out of the settings page; both
-        keys travel only in the state dataset's private `job.json`.
-        """
-        cfg = self.config.get("exec") or {}
-        url = str(cfg.get("heartbeat_url") or "")
-        token = str(cfg.get("heartbeat_token") or "")
-        path = str(cfg.get("heartbeat_token_file") or "")
-        if not token and path:
-            try:
-                with open(path, encoding="utf-8") as f:
-                    token = f.read().strip()
-            except OSError:
-                token = ""
-        if not url or not token:
-            return {}
-        return {"heartbeat_url": url, "heartbeat_token": token}
-
-    async def _already_done(self, key: str, max_ep: int) -> bool:
-        """True when the run's summary already reached this job's target.
-
-        The state directory is checked too: a restart can land between a
-        merge and the next ingest scan, and the checkpoint on disk is ahead
-        of the database for those few seconds.
-        """
-        async with connect(self.db_path) as conn:
-            run = await runs_store.by_key(conn, self.project_id, key)
-        summary = (run or {}).get("summary") or {}
-        try:
-            if int(summary.get("episodes") or 0) >= int(max_ep):
-                return True
-        except (TypeError, ValueError):
-            pass
-        try:
-            latest = await asyncio.to_thread(read_latest, self.state_dir)
-        except (OSError, ValueError):
-            return False
-        return (str(latest.get("tag") or "").lower() == key
-                and int(latest.get("next_episode") or 0) >= int(max_ep))
 
     async def _run_id(self, key: str) -> str:
         async with connect(self.db_path) as conn:
@@ -246,12 +154,11 @@ class JobRunner:
     # ----------------------------------------------------------------- run
     async def run(self) -> None:
         self.spec = await self._load_spec()
+        self.driver.spec = self.spec
         await self._set_job("running")
         await self._trial("running")
-        queue = [str(t).lower() for t in self.spec.get("queue", [])]
-        overrides = {str(k).lower(): int(v)
-                     for k, v in (self.spec.get("overrides") or {}).items()}
-        blacklist = set(self.spec.get("blacklist") or [])
+        queue = self.driver.targets(self.spec)
+        blacklist = spec_blacklist(self.spec)
         # A session recorded by a runner that stopped is adopted, not pushed
         # again: the remote kernel may still be alive, and a second push would
         # spend a second slot on work the first one is already doing.
@@ -259,32 +166,31 @@ class JobRunner:
         if not isinstance(held, dict):
             held = {}
         try:
-            for protein in queue:
-                if protein in blacklist:
-                    self.log(f"{protein} is blacklisted; skipping")
+            for target in queue:
+                if target in blacklist:
+                    self.log(f"{target} is blacklisted; skipping")
                     continue
-                max_ep = overrides.get(protein,
-                                       int(self.spec.get("max_episodes") or 40))
-                if (held.get("protein") != protein
-                        and await self._already_done(protein, max_ep)):
-                    self.log(f"{protein} already reached {max_ep} episodes; "
-                             f"skipping")
+                budget = self.driver.budget(self.spec, target)
+                if (_held_target(held) != target
+                        and await self.driver.already_done(target, budget)):
+                    self.log(f"{target} already reached {budget} "
+                             f"{self.driver.unit}; skipping")
                     continue
-                self.spec["current"] = protein
+                self.spec["current"] = target
                 await self._save_spec()
                 failures = 0
                 first = 1
-                if held.get("protein") == protein:
+                if _held_target(held) == target:
                     failures = int(held.get("failures") or 0)
                     first = max(1, int(held.get("attempt") or 1))
                 for attempt in range(first, self.max_sessions + 1):
-                    if (held.get("protein") == protein
+                    if (_held_target(held) == target
                             and int(held.get("attempt") or 0) == attempt):
                         decision = await self._resume_session(
-                            protein, max_ep, attempt, held)
+                            target, budget, attempt, held)
                         held = {}
                     else:
-                        decision = await self._session(protein, max_ep,
+                        decision = await self._session(target, budget,
                                                        attempt, failures)
                     if await self._job_state() == "canceled":
                         # A prune or a manual cancel stops the whole job,
@@ -300,8 +206,8 @@ class JobRunner:
                             blacklist.add(str(tag).lower())
                             self.spec.setdefault("blacklist", []).append(str(tag))
                             await self._save_spec()
-                    await self._side_effects(protein, decision)
-                    if kind in ("next_protein", "next_target"):
+                    await self._side_effects(target, decision)
+                    if kind in ("next_target", "next_protein"):
                         break
                     if kind == "stop":
                         await self._set_job("stopped")
@@ -315,13 +221,13 @@ class JobRunner:
                         delay = exec_policy.backoff_seconds(failures,
                                                             self.policy)
                         if delay:
-                            self.log(f"{protein}: retry {failures} in "
+                            self.log(f"{target}: retry {failures} in "
                                      f"{delay:.0f}s")
                             await asyncio.sleep(delay)
                     # `continue` and a missing decision both mean: another session
                 else:
                     await self._set_job("failed",
-                                        f"{protein}: session budget exhausted")
+                                        f"{target}: session budget exhausted")
                     return
             await self._set_job("done")
         except Exception as exc:  # noqa: BLE001 - surface the reason to the UI
@@ -344,44 +250,32 @@ class JobRunner:
             self.log(f"admission refused ({reason}); retrying in {wait:.0f}s")
             await asyncio.sleep(wait)
 
-    async def _session(self, protein: str, max_ep: int, attempt: int,
+    async def _session(self, target: str, budget: int, attempt: int,
                        failures: int) -> dict:
         await self._admit()
-        kernel_id = (self.config.get("exec") or {}).get("kernel_id", "")
-        job = {"pdb": protein.upper(), "tag": protein,
-               "max_episodes": int(max_ep),
-               "max_hours": float(self.spec.get("max_hours") or 10.5),
-               "kernel_id": kernel_id}
-        env = self._env_for(protein)
-        if env:
-            job["env"] = env
-        job.update(self._heartbeat())
-        await asyncio.to_thread(write_job, self.state_dir, job)
-        run_id = await self._run_id(protein)
+        run_id = await self._run_id(target)
         # Bind the sweep trial to its run before the session starts, so a
         # heartbeat can find the trial and prune it while it is still running.
         await self._trial("running")
         started = time.time()
         create = attempt == 1 and bool(self.spec.get("fresh_state"))
-        await asyncio.to_thread(
-            self.state_store.prepare, f"{protein}: session {attempt} start",
-            create)
+        await self.driver.prepare(target, attempt, create)
         external = await asyncio.to_thread(
-            self.adapter.push, self._job_spec(protein, max_ep))
+            self.adapter.push, self.driver.job_spec(target, budget))
         sid = await self._session_row(run_id, "running", external)
         # The marker is what lets a later process adopt this session instead
         # of pushing a second one beside it.
         self.spec["session"] = {
-            "id": sid, "external": external, "protein": protein,
-            "attempt": attempt, "max_ep": int(max_ep),
+            "id": sid, "external": external, "target": target,
+            "protein": target, "attempt": attempt, "max_steps": int(budget),
             "failures": failures, "started_at": started,
         }
         await self._save_spec()
-        self.log(f"{protein} session {attempt} pushed ({external})")
+        self.log(f"{target} session {attempt} pushed ({external})")
         return await self._finish_session(
-            protein, max_ep, attempt, external, sid, started, failures)
+            target, budget, attempt, external, sid, started, failures)
 
-    async def _resume_session(self, protein: str, max_ep: int, attempt: int,
+    async def _resume_session(self, target: str, budget: int, attempt: int,
                               held: dict) -> dict:
         """Pick up a session whose runner died before it became terminal."""
         external = str(held.get("external") or "")
@@ -389,7 +283,7 @@ class JobRunner:
         started = float(held.get("started_at") or time.time())
         failures = int(held.get("failures") or 0)
         await self._trial("running")
-        self.log(f"{protein} session {attempt} outlived its runner; "
+        self.log(f"{target} session {attempt} outlived its runner; "
                  f"adopting {external or 'it'}")
         status = "unknown"
         for _ in range(3):
@@ -399,16 +293,16 @@ class JobRunner:
             await asyncio.sleep(self.poll_s or 5)
         if status == "unknown":
             raise RuntimeError(
-                f"{protein}: cannot read adopted session "
+                f"{target}: cannot read adopted session "
                 f"{external or '(no id)'}")
         if status not in TERMINAL:
             await self._wait_started(external=external)
             status = await self._wait_terminal(external=external)
         return await self._finish_session(
-            protein, max_ep, attempt, external, sid, started, failures,
+            target, budget, attempt, external, sid, started, failures,
             status=status)
 
-    async def _finish_session(self, protein: str, max_ep: int, attempt: int,
+    async def _finish_session(self, target: str, budget: int, attempt: int,
                               external: str, sid: str, started: float,
                               failures: int,
                               status: str | None = None) -> dict:
@@ -417,99 +311,83 @@ class JobRunner:
             status = await self._wait_terminal(external=external)
         hours = (time.time() - started) / 3600.0
 
-        out_dir = os.path.join(self.harvest_dir, f"{protein}_s{attempt:02d}")
+        out_dir = self.driver.session_output_dir(target, attempt)
         await asyncio.to_thread(os.makedirs, out_dir, exist_ok=True)
-        pattern = (self.config.get("exec") or {}).get("harvest_pattern",
-                                                      HARVEST_PATTERN)
         try:
-            await asyncio.to_thread(self.adapter.output, external, pattern,
+            await asyncio.to_thread(self.adapter.output,
+                                    external, self.driver.output_pattern(),
                                     out_dir)
         except AdapterError as exc:
-            self.log(f"{protein} output download failed: {exc}")
-        root = await asyncio.to_thread(find_session_root, out_dir)
-        merged = {"merged": False, "reason": "no checkpoint in output",
-                  "next_episode": 0}
-        if root:
-            merged = await asyncio.to_thread(merge_harvest, root, self.state_dir)
-        # A runner that died after copying a harvest but before clearing its
-        # marker sees "not ahead" on the retry. That harvest is already in
-        # the state directory, so the session succeeded.
-        applied = bool(merged["merged"]) or (
-            "is not ahead of state" in str(merged.get("reason") or ""))
-        await self._end_session(sid, status, hours,
-                                "merged" if applied else merged["reason"])
+            self.log(f"{target} output download failed: {exc}")
+        collected = await self.driver.collect(
+            target, attempt, out_dir, status, budget)
+        applied = bool(collected.get("applied"))
+        note = "merged" if collected.get("merged") else str(
+            collected.get("reason") or "")
+        await self._end_session(sid, status, hours, note)
         if applied:
-            import shutil
             await asyncio.to_thread(shutil.rmtree, out_dir, True)
-        next_ep = int(merged.get("next_episode")
-                      or (await asyncio.to_thread(
-                          read_latest, self.state_dir)).get("next_episode", 0)
-                      or 0)
-        self.log(f"{protein} session {attempt}: {status}, "
-                 f"next_ep={next_ep}/{max_ep}")
+        next_step = int(collected.get("next_step") or 0)
+        self.log(f"{target} session {attempt}: {status}, "
+                 + self.driver.progress(target, budget, next_step))
 
         # `failures` counts the sessions that already failed, so the flow sees
         # this session's crash too: "failures >= 3" stops on the third crash.
         failed_now = 0 if applied else 1
-        view = {**merged, "merged": applied}
-        ctx = await self._context(protein, max_ep, attempt,
-                                  failures + failed_now, status, view, next_ep)
-        trigger = "harvest.done" if applied else "session.failed"
+        ctx = await self.driver.context(
+            target, budget, attempt, failures + failed_now, status, collected,
+            next_step)
+        trigger = "session.done" if applied else "session.failed"
         if status in TERMINAL and not applied and status != "complete":
             trigger = "session.failed"
         decision = self._decide(trigger, ctx)
-        if next_ep >= max_ep:
-            # The protein is finished whether or not the flow agrees; never
+        if next_step >= budget:
+            # The target is finished whether or not the flow agrees; never
             # spend another session on it.
             decision = dict(decision)
-            decision["decision"] = "next_protein"
+            decision["decision"] = "next_target"
         if not decision.get("decision"):
             decision["decision"] = "continue"
         self.spec.pop("session", None)
         await self._save_spec()
         return decision
 
-    async def _context(self, protein, max_ep, attempt, failures, status, merged,
-                       next_ep) -> dict:
-        snap = await asyncio.to_thread(metrics_snapshot, self.state_dir, protein)
-        async with connect(self.db_path) as conn:
-            run = await runs_store.by_key(conn, self.project_id, protein) or {}
-        summary = run.get("summary") or {}
-        return {
-            "event": "", "tag": protein, "protein": protein.upper(),
-            "project": self.project_id, "max_episodes": max_ep,
-            "next_ep": next_ep, "session": attempt, "failures": failures,
-            "status": status, "merged": bool(merged.get("merged")),
-            "harvest_reason": merged.get("reason", ""),
-            "has_checkpoint": next_ep > 0,
-            "last_q": _num(snap.get("b_q_mean")) or summary.get("last_q"),
-            "best_q": summary.get("best_q"),
-            "survivors": _num(snap.get("n_survivors")),
-            "episode": _num(snap.get("ep")),
-        }
-
     def _decide(self, trigger: str, ctx: dict) -> dict:
-        ctx = dict(ctx, event=trigger)
-        doc = self.flows.get(trigger)
-        if doc is None:
-            return {"decision": "next_protein" if ctx["next_ep"] >= ctx["max_episodes"]
-                    else ("retry" if trigger == "session.failed" else "continue"),
-                    "patch": {}, "actions": [], "annotations": [],
-                    "notifications": [], "blacklist": [], "trace": [],
-                    "reason": "built-in policy"}
+        aliases = {  # canonical trigger -> names saved flows may still carry
+            "session.done": ("session.done", "harvest.done"),
+            "session.failed": ("session.failed",),
+        }.get(trigger, (trigger,))
+        found = next(((name, self.flows[name]) for name in aliases
+                      if name in self.flows), None)
+        if found is None:
+            return self._builtin(trigger, dict(ctx, event=trigger),
+                                 "built-in policy")
+        name, doc = found
+        # A flow saved under `harvest.done` validates against its own trigger
+        # name, so the context carries the name the document declares.
+        ctx = dict(ctx, event=name)
         try:
             return run_graph(doc, ctx)
         except FlowError as exc:
             self.log(f"flow error on {trigger}: {exc}; using built-in policy")
-            return {"decision": "next_protein" if ctx["next_ep"] >= ctx["max_episodes"]
-                    else ("retry" if trigger == "session.failed" else "continue"),
-                    "patch": {}, "actions": [], "annotations": [],
-                    "notifications": [], "blacklist": [], "trace": [],
-                    "reason": f"flow failed: {exc}"}
+            return self._builtin(trigger, ctx, f"flow failed: {exc}")
 
-    async def _side_effects(self, protein: str, decision: dict) -> None:
+    def _builtin(self, trigger: str, ctx: dict, reason: str) -> dict:
+        budget = int(ctx.get("max_steps") or ctx.get("max_episodes") or 0)
+        step = int(ctx.get("next_step") or ctx.get("next_ep") or 0)
+        if budget and step >= budget:
+            decision = "next_target"
+        elif trigger == "session.failed":
+            decision = "retry"
+        else:
+            decision = "continue"
+        return {"decision": decision, "patch": {}, "actions": [],
+                "annotations": [], "notifications": [], "blacklist": [],
+                "trace": [], "reason": reason}
+
+    async def _side_effects(self, target: str, decision: dict) -> None:
         async with connect(self.db_path) as conn:
-            run = await runs_store.by_key(conn, self.project_id, protein)
+            run = await runs_store.by_key(conn, self.project_id, target)
             run_id = run["id"] if run else ""
             for text in decision.get("annotations") or []:
                 await conn.execute(sqlite_insert(Annotation).values(
@@ -522,10 +400,10 @@ class JobRunner:
                 # due. Every configured channel gets the message once.
                 targets = await notify.global_channels(conn)
                 if targets:
-                    text = notify.describe(self.project_label, protein, decision)
+                    text = notify.describe(self.project_label, target, decision)
                     await notify.deliver(
                         conn, self.project_id, run_id, targets, text,
-                        {"project": self.project_id, "protein": protein,
+                        {"project": self.project_id, "target": target,
                          "decision": decision.get("decision"),
                          "reason": decision.get("reason", "")},
                         log=self.log)
@@ -534,13 +412,6 @@ class JobRunner:
     async def _job_state(self) -> str:
         async with connect(self.db_path) as conn:
             return await jobs_store.state(conn, self.job_id)
-
-    def _job_spec(self, protein: str, max_ep: int):
-        from ..adapters.base import JobSpec
-        return JobSpec(run_key=protein, max_episodes=max_ep,
-                       max_hours=float(self.spec.get("max_hours") or 10.5),
-                       extra=dict(self.config.get("exec") or {}),
-                       env=self.spec.get("env"))
 
     async def _wait_started(self, timeout: int = 600,
                             external: str = "") -> None:
@@ -587,7 +458,10 @@ async def load_flows(conn, project_id: str) -> dict[str, dict]:
                         if n.get("type") == "trigger"), None)
         if trigger:
             out[trigger] = doc
-    for trigger in ("harvest.done", "session.failed"):
+    # A project created before the generic trigger keeps its harvest flow.
+    if "harvest.done" in out:
+        out.setdefault("session.done", out["harvest.done"])
+    for trigger in ("session.done", "session.failed"):
         if trigger not in out:
             out[trigger] = json.loads(default_for(trigger))
     return out

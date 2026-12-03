@@ -10,7 +10,7 @@
 	import Label from '#lib/components/ui/label.svelte';
 	import Select from '#lib/components/ui/select.svelte';
 	import { copyText } from '#lib/clipboard';
-	import type { GitRepo, Project } from '#lib/types';
+	import type { GitRepo, Profile, Project, SourceSchema } from '#lib/types';
 	import { ago } from '#lib/format';
 	import {
 		Check,
@@ -69,6 +69,12 @@
 	let sourceOpen = $state(false);
 	let sourceEntry = $state<Entry | null>(null);
 	let sourceType = $state('event-dir');
+	let profiles = $state<Profile[]>([]);
+	let sourceSchemas = $state<SourceSchema[]>([]);
+	const profile = $derived(profiles.find((item) => item.key === project?.kind));
+	const sourceChoices = $derived(
+		sourceSchemas.filter((item) => !profile || profile.source_types.includes(item.type))
+	);
 	let importOpen = $state(false);
 	let importEntry = $state<Entry | null>(null);
 	let importer = $state('tensorboard');
@@ -131,7 +137,14 @@
 				error = 'Project not found.';
 				return;
 			}
-			await Promise.all([loadEntries(), loadGit()]);
+			const [,, po, so] = await Promise.all([
+				loadEntries(),
+				loadGit(),
+				api.get<{ profiles: Profile[] }>('/api/v1/profiles'),
+				api.get<{ sources: SourceSchema[] }>('/api/v1/sources')
+			]);
+			profiles = po.profiles;
+			sourceSchemas = so.sources;
 		} catch (err) {
 			error = apiErrorMessage(err);
 		} finally {
@@ -372,7 +385,7 @@
 
 	function openSource(entry: Entry) {
 		sourceEntry = entry;
-		sourceType = project?.config?.source?.type === 'csv-dir' ? 'csv-dir' : 'event-dir';
+		sourceType = project?.config?.source?.type ?? sourceChoices[0]?.type ?? 'event-dir';
 		sourceOpen = true;
 	}
 
@@ -765,9 +778,9 @@
 	<div class="mt-3">
 		<Label for="sourcetype">Layout</Label>
 		<Select id="sourcetype" bind:value={sourceType}>
-			<option value="event-dir">TensorBoard event logdir</option>
-			<option value="csv-dir">Directory of CSV runs</option>
-			<option value="spice-state">SPICE state directory</option>
+			{#each sourceChoices as item (item.type)}
+				<option value={item.type}>{item.label}</option>
+			{/each}
 		</Select>
 	</div>
 	<footer class="mt-4 flex justify-end gap-2">
@@ -797,7 +810,7 @@
 		{#if importer === 'tensorboard'}
 			<div>
 				<Label for="importrun">Run key</Label>
-				<Input id="importrun" bind:value={importRun} placeholder="1hyq" />
+				<Input id="importrun" bind:value={importRun} placeholder={profile?.placeholders?.import_run ?? 'run-1'} />
 			</div>
 		{:else}
 			<div>

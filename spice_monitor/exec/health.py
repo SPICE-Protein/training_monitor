@@ -185,7 +185,7 @@ async def _apply_flow(conn, project: dict, run: dict, kind: str,
     ctx = {
         "event": trigger_name, "project": project["id"],
         "run": run.get("key"), "tag": run.get("key"),
-        "protein": str(run.get("key") or "").upper(),
+        "target": run.get("key"),
         "run_id": run["id"], "state": run.get("state"),
         "summary": run.get("summary") or {},
         "health": {"kind": kind, "detail": detail},

@@ -115,7 +115,7 @@ async def launch_sweep_trial(sweep_id: str, trial_id: str,
     spec["params"] = trial["params"]
     if trial.get("resource"):
         # A halving trial runs at its rung's budget, not the caller's default.
-        spec["max_episodes"] = int(trial["resource"])
+        spec["max_steps"] = int(trial["resource"])
     spec["sweep"] = {"sweep_id": sweep_id, "trial_id": trial_id,
                      "index": trial["index_no"]}
     job_id = await jobs_store.create(conn, item["project_id"], spec,

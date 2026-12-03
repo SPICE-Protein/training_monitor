@@ -87,6 +87,14 @@ async def dry_run(pid: str, flow_id: str, body: DryRunIn,
                   conn: AsyncSession = Depends(db)):
     flow = await _flow(conn, who, pid, flow_id)
     ctx = dict(body.ctx)
+    # Saved flows and old clients use the SPICE-era names; the editor and the
+    # generic executor use the neutral ones.
+    if "next_step" not in ctx and "next_ep" in ctx:
+        ctx["next_step"] = ctx["next_ep"]
+    if "max_steps" not in ctx and "max_episodes" in ctx:
+        ctx["max_steps"] = ctx["max_episodes"]
+    if "target" not in ctx and "tag" in ctx:
+        ctx["target"] = ctx["tag"]
     trigger = next((n.get("data", {}).get("event")
                     for n in flow["doc"].get("nodes", [])
                     if n.get("type") == "trigger"), "")

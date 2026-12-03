@@ -442,7 +442,7 @@
 					</div>
 				</div>
 				<p class="mt-1 text-[10px] text-muted-foreground">
-					Round 0 runs every trial at the first budget. When a round is fully terminal, the best 1 in {form.factor || 3} (by the objective) is queued again at {form.scale || 3}× the budget, for {form.rounds || 3} rounds. A launched trial uses its rung's budget as the episode limit.
+					Round 0 runs every trial at the first budget. When a round is fully terminal, the best 1 in {form.factor || 3} (by the objective) is queued again at {form.scale || 3}× the budget, for {form.rounds || 3} rounds. A launched trial uses its rung's budget as the step limit.
 				</p>
 			{/if}
 		</div>

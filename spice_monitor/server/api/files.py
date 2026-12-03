@@ -206,7 +206,9 @@ async def set_project_source(pid: str, body: FileSourceIn, request: Request,
                              conn: AsyncSession = Depends(db)):
     """Point the project watcher at a workspace folder."""
     project = await _project(conn, who, pid, "manage")
-    if body.type not in ("event-dir", "csv-dir", "spice-state"):
+    from ...sources import registry as source_registry
+    descriptor = source_registry.get(body.type)
+    if descriptor is None:
         raise HTTPException(400, "unknown source type")
     root = _workspace(request, pid)
     try:
@@ -217,10 +219,13 @@ async def set_project_source(pid: str, body: FileSourceIn, request: Request,
         raise HTTPException(400, "choose a folder")
     config = dict(project["config"])
     source = dict(config.get("source") or {})
-    source.pop("dir", None)
-    source.pop("build_dir", None)
+    # The first required field of a source descriptor is the folder it watches.
+    folder_field = next((field["name"] for field in descriptor.fields
+                         if field.get("required")), "dir")
+    for field in descriptor.fields:
+        source.pop(field["name"], None)
     source["type"] = body.type
-    source["build_dir" if body.type == "spice-state" else "dir"] = target
+    source[folder_field] = target
     config["source"] = source
     await projects_store.update(conn, pid, config=config)
     await audit_store.write(conn, who.user_id, "project.source", pid,

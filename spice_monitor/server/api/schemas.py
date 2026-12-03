@@ -164,16 +164,21 @@ class HeartbeatIn(BaseModel):
 
 
 class SessionBeatIn(BaseModel):
-    """The per-episode heartbeat `spice_rl/train_post.py` already sends.
+    """Progress a running session posts before its output can be collected.
 
-    A Kaggle session cannot be read until it is harvested, so the kernel
-    posts one of these per episode. The field names are that payload's, not
-    the dashboard's; the handler maps them onto metrics and the run summary.
+    A remote kernel exposes nothing until it ends, so a training loop sends
+    one small JSON per step. `target`/`step`/`max_steps`/`metrics` are the
+    generic shape; `tag`/`ep`/`max_episodes` and the named metric fields are
+    the older SPICE payload and still map onto the same run.
     """
 
-    tag: str
-    ep: int
+    tag: str = ""
+    target: str = ""
+    ep: int = 0
+    step: int = 0
     max_episodes: int = 0
+    max_steps: int = 0
+    metrics: dict[str, float] = Field(default_factory=dict)
     q_mean: float | None = None
     q_site_mean: float | None = None
     fit_best: float | None = None

@@ -95,7 +95,7 @@ async def test_start_job_lowercases_the_queue_and_keeps_overrides(api):
                                max_episodes=10, overrides={"seed": 3})
     method, path, body = api.calls[-1]
     assert (method, path) == ("POST", "/api/v1/projects/p1/exec/jobs")
-    assert body == {"spec": {"queue": ["3bh0", "1rwr"], "max_episodes": 10,
+    assert body == {"spec": {"targets": ["3bh0", "1rwr"], "max_steps": 10,
                              "max_hours": 10.5, "overrides": {"seed": 3}}}
 
 

@@ -22,8 +22,8 @@
 	function starter() {
 		return {
 			nodes: [
-				{ id: 'run-1', type: 'run', position: { x: 0, y: 120 }, data: { kind: 'run', run_key: '1hyq', label: 'First run' } },
-				{ id: 'eval-2', type: 'eval', position: { x: 300, y: 120 }, data: { kind: 'eval', run_key: '1hyq', expr: 'ctx.loss < 0.5', label: 'Check loss' } },
+				{ id: 'run-1', type: 'run', position: { x: 0, y: 120 }, data: { kind: 'run', run_key: 'run-1', label: 'First run' } },
+				{ id: 'eval-2', type: 'eval', position: { x: 300, y: 120 }, data: { kind: 'eval', run_key: 'run-1', expr: 'ctx.loss < 0.5', label: 'Check loss' } },
 				{ id: 'merge-3', type: 'merge', position: { x: 600, y: 120 }, data: { kind: 'merge', label: 'Done' } }
 			],
 			edges: [
@@ -124,7 +124,7 @@
 			</a>
 		{:else}
 			<div class="rounded-lg border border-dashed border-border bg-card/40 p-8 text-center md:col-span-2">
-				<p class="text-xs text-muted-foreground">No DAGs yet. Create one to lay out runs, evaluations and harvests.</p>
+				<p class="text-xs text-muted-foreground">No DAGs yet. Create one to lay out runs, sessions, evaluations and state merges.</p>
 			</div>
 		{/each}
 	</div>

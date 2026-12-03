@@ -36,7 +36,7 @@ TOKEN = os.environ.get("SPICE_MONITOR_TOKEN", "")
 DEFAULT_PROJECT = os.environ.get("SPICE_MONITOR_PROJECT", "")
 
 BEAT = re.compile(r"^\[([\d: -]{19})\] kernel status: (\w+)")
-SESSION = re.compile(r"state dataset versioned: ([a-z0-9]{4}): session (\d+) start")
+SESSION = re.compile(r"([^:\s]+): session (\d+) start")
 
 
 class MonitorError(RuntimeError):
@@ -109,8 +109,8 @@ async def list_runs(project: str, state: str = "", limit: int = 50) -> dict:
     """Runs in a project, newest first.
 
     project: slug or id. state: keep only one state, e.g. running, done,
-    queued, failed. summary is decoded so an agent can read episodes,
-    best_q and the rest without parsing a JSON string.
+    queued, failed. summary is decoded so an agent can read the fields the
+    project publishes without parsing a JSON string.
     """
     found = await _project(project)
     runs = (await _request(
@@ -200,17 +200,21 @@ async def list_jobs(project: str) -> dict:
 
 
 @server.tool()
-async def start_job(project: str, queue: list[str], max_episodes: int = 40,
-                    max_hours: float = 10.5,
-                    overrides: dict | None = None) -> dict:
-    """Start an executor job that works through a queue of run keys.
+async def start_job(project: str, targets: list[str] | None = None,
+                    max_steps: int = 40, max_hours: float = 10.5,
+                    overrides: dict | None = None,
+                    queue: list[str] | None = None,
+                    max_episodes: int = 0) -> dict:
+    """Start an executor job that works through a list of run keys.
 
-    Needs the exec scope. queue is the protein/tag order, e.g. ["3bh0",
-    "3upd"]. The job uses the project's configured adapter.
+    Needs the exec scope. `targets` is the run-key order, e.g. ["run-a",
+    "run-b"]. `queue` and `max_episodes` are the older names and still work.
+    The job uses the project's configured adapter.
     """
     found = await _project(project)
-    spec = {"queue": [str(item).lower() for item in queue],
-            "max_episodes": int(max_episodes),
+    keys = targets if targets is not None else (queue or [])
+    spec = {"targets": [str(item).lower() for item in keys],
+            "max_steps": int(max_episodes or max_steps),
             "max_hours": float(max_hours)}
     if overrides:
         spec["overrides"] = overrides

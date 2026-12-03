@@ -6,7 +6,7 @@ Control goes through `sbatch`, `squeue`, `sacct` and `scancel`. Everything is
 local when the monitor runs on the login node or on a shared filesystem; set
 `ssh_host` to drive the controller from another machine. `log_path` is a
 Slurm output template (`%j` is the job id); `output_dir` is where a finished
-job leaves harvestable files.
+job leaves the files a project collects.
 """
 from __future__ import annotations
 
@@ -164,10 +164,10 @@ class SlurmAdapter:
         return "unknown"
 
     def output(self, external_id: str, pattern: str, dest: str) -> list[str]:
-        """Copy harvest files into `dest`, keeping their relative paths.
+        """Copy session output into `dest`, keeping relative paths.
 
-        The executor searches for `checkpoints/posttrain/latest.json` under
-        `dest`, so flattening would break the merge. `pattern` is a regular
+        A profile's driver searches `dest` for the tree its state merge
+        expects, so flattening would break it. `pattern` is a regular
         expression matched against the path relative to `output_dir`, the
         same form the executor uses for Kaggle.
         """

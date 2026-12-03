@@ -26,7 +26,7 @@
 
 SPICE Training Monitor (STM) is a single-process, self-hosted control plane for training runs. Point it at a TensorBoard logdir or a directory of CSVs and it starts tracking without an SDK or a code change. When a run ends, it can place the next session on Kaggle, a local process or Slurm, decide what to run from a flow or run DAG, and keep the lab's projects, members, alerts and board in the same place.
 
-One run can be a protein design lineage, a language-model fine-tune, a diffusion job or a physics sweep. A SPICE post-train watcher and executor ship as an optional preset; the base monitor is pipeline-agnostic.
+One run can be a language-model fine-tune, a diffusion job, a protein design lineage or a physics sweep. A project profile decides the source, session driver, default flows and dashboard it starts with; `generic` works with any trainer, and a SPICE post-train preset ships built in.
 
 > [!NOTE]
 > STM is pre-1.0. The feature set below is implemented in the current tree, but the HTTP API and database schema may still change between minor releases.
@@ -37,7 +37,7 @@ Start with the files a trainer already writes: TensorBoard events, CSVs, a `run.
 
 - **Zero-code ingestion.** TensorBoard event files and CSV directories are read in place. The training process needs no package, no token and no network call.
 - **One process, one file.** FastAPI, the watchers, the executor and the schedulers run in one process over SQLite in WAL mode. Media and artifacts are content-addressed files beside the database. There is no Postgres, Redis, queue or object store to operate.
-- **Tracking continues into execution.** A project can place and run its next session on Kaggle, a workstation or Slurm, then choose the next step from the harvest.
+- **Tracking continues into execution.** A project can place and run its next session on Kaggle, a workstation or Slurm, then choose the next step from the session's output.
 - **Built for a lab.** Organisations, projects, run-level shares, OIDC, SCIM, audit, alerts and a project board are in the same build.
 - **Open formats, open source.** TensorBoard, MLflow, W&B and SwanLab imports, a documented HTTP API and MCP tools. AGPL-3.0-or-later, with a commercial license for closed deployments.
 
@@ -49,7 +49,7 @@ Start with the files a trainer already writes: TensorBoard events, CSVs, a `run.
 | **Visualize** | Per-project panels for lines, scatter, histograms, 3D metric clouds, heatmaps, tables, log tails, images, audio, video, HTML, 3D meshes and molecular structures; the same layout can run as a wall display |
 | **Compare and share** | Multi-run compare with smoothing, log scale, zoom, baseline and URL state; reports with frozen snapshots, public links and standalone HTML export; run-level read grants |
 | **Execute** | Kaggle, local and Slurm adapters, administrator-uploaded adapters, placement by cost/capacity/queue/budget, unattended refill, heartbeat/NaN/divergence health checks with optional auto-cancel |
-| **Progress** | Flows after `harvest.done`, `session.failed`, `run.finished` or a health finding; run DAGs over run/session/eval/harvest nodes; grid, random and Bayesian sweeps with early stop, live pruning, successive halving and Optuna/Ray/external suggesters |
+| **Progress** | Flows after `session.done`, `session.failed`, `run.finished` or a health finding; run DAGs over run/session/eval/state nodes; grid, random and Bayesian sweeps with early stop, live pruning, successive halving and Optuna/Ray/external suggesters |
 | **Govern** | Organisation and project roles, scoped API tokens, OIDC, SCIM 2.0, audit trail, alerts to webhook/email/Slack/Discord/Teams/Telegram/ntfy/Gotify/Feishu/DingTalk/WeCom, project board |
 | **Assets** | Per-project file workspace with folder upload, Git-backed repository sync, browsing, zip download, logdir selection and in-place imports; dataset versions with exact file manifests and diffs; artifact versions with sha256, aliases, lifecycle stages, promotion gates, lineage and cross-project links |
 | **LLM** | OpenTelemetry-style spans, trace roll-up, human scores, command judges and evaluation sets |
@@ -187,8 +187,8 @@ The same project can place and run the next session, then decide what to do with
 - **Adapters.** Kaggle kernels, local processes and Slurm jobs are built in. An administrator can upload another adapter as a single Python file; it is imported into the server process, so treat it as trusted code.
 - **Placement.** A project lists candidates with capacity, queue, cost and session limit. The API ranks the ones that can take a session within budget, and refuses rather than silently falling back when nothing fits.
 - **Refill.** An opted-in project keeps its queue moving without someone at the keyboard. A failed or canceled job waits for a person instead of being retried on a timer.
-- **Flows.** A flow runs on `harvest.done`, `session.failed`, `run.finished` or `manual`, evaluates conditions and Lua steps, and returns one decision. The executor applies it once. Runs can be dry-run and replayed against saved context.
-- **Run DAGs.** A run DAG lays out run, session, eval, harvest, condition, merge and note nodes. It supports retries, cancellation and restart recovery. There is deliberately no arbitrary shell or Python node.
+- **Flows.** A flow runs on `session.done`, `session.failed`, `run.finished` or `manual`, evaluates conditions and Lua steps, and returns one decision. The executor applies it once. Runs can be dry-run and replayed against saved context.
+- **Run DAGs.** A run DAG lays out run, session, eval, state, condition, merge and note nodes. It supports retries, cancellation and restart recovery. There is deliberately no arbitrary shell or Python node.
 - **Sweeps.** Grid, random and built-in Bayesian search; early stop, live pruning and successive halving; Optuna, Ray Tune and external commands through a project-owned suggester.
 
 A placement block is small enough to keep in project config:

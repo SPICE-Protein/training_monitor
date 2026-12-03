@@ -59,7 +59,7 @@ SCHEMA = [
         "fields": [
             {"name": "command", "label": "Command (run with sbatch --wrap)",
              "required": True,
-             "placeholder": "python train.py --episodes 40"},
+             "placeholder": "python train.py --steps 40"},
             {"name": "cwd", "label": "Working directory",
              "placeholder": "/shared/lab/run"},
             {"name": "partition", "label": "Partition", "placeholder": "gpu"},

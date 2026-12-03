@@ -28,8 +28,8 @@
 	};
 
 	const DEFAULTS: Record<string, Record<string, any>> = {
-		trigger: { event: 'harvest.done', label: 'Start' },
-		condition: { expr: 'ctx.last_q > 0.8', label: 'Condition' },
+		trigger: { event: 'session.done', label: 'Start' },
+		condition: { expr: 'ctx.next_step < ctx.max_steps', label: 'Condition' },
 		lua: { code: 'function main(ctx)\n  return { action = "continue" }\nend', label: 'Lua' },
 		action: { action: 'continue', label: 'Continue' },
 		merge: { label: 'Merge' },
@@ -54,7 +54,7 @@
 	let fields = $derived(spec.nodes.find((n) => n.type === selectedType)?.fields ?? []);
 
 	let dryOpen = $state(false);
-	let dryCtx = $state('{"next_ep": 12, "max_episodes": 40, "last_q": 0.82, "survivors": 2, "failures": 0}');
+	let dryCtx = $state('{"next_step": 12, "max_steps": 40, "failures": 0}');
 	let dryResult = $state<Decision | null>(null);
 	let dryError = $state('');
 
@@ -385,7 +385,7 @@
 			{#if dryResult}
 				<div class="rounded-md border border-border bg-muted/30 p-2">
 					<div class="flex flex-wrap items-center gap-1.5">
-						<Badge tone={dryResult.decision === 'stop' ? 'danger' : dryResult.decision === 'next_protein' ? 'info' : 'success'}>
+						<Badge tone={dryResult.decision === 'stop' ? 'danger' : ['next_target', 'next_protein'].includes(dryResult.decision ?? '') ? 'info' : 'success'}>
 							{dryResult.decision ?? 'none'}
 						</Badge>
 						{#if dryResult.reason}<span class="text-[11px] text-muted-foreground">{dryResult.reason}</span>{/if}

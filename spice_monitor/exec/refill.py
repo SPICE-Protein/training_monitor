@@ -10,14 +10,15 @@ module owns that loop.
 A project opts in with a `refill` block in its config:
 
     {"refill": {"enabled": true,
-                "queue": ["1hyq", "1nar"],
-                "max_episodes": 20,
+                "targets": ["run-a", "run-b"],
+                "max_steps": 20,
                 "max_hours": 10.5}}
 
-`queue` is optional. Without it the project's unfinished runs are used in
-creation order, which is how the SPICE source discovers them. A run counts
-as finished when its summary says complete, its episode count reached the
-refill target, or its state is `done`.
+`targets` is optional; `queue` still works as its older name. Without either
+the project's unfinished runs are used in creation order, which is how a
+watched source discovers them. A run counts as finished when its summary
+says complete, its step count reached the refill target, or its state is
+`done`.
 
 The scheduler starts a job only when the project has no queued or running
 job and the previous one ended `done` (or there is none). A job that failed,
@@ -39,7 +40,8 @@ from ..store.db import connect
 log = logging.getLogger("spice_monitor.refill")
 
 DEFAULT_INTERVAL = 60.0
-DEFAULT_MAX_EPISODES = 40
+DEFAULT_MAX_STEPS = 40
+DEFAULT_MAX_EPISODES = DEFAULT_MAX_STEPS
 DEFAULT_MAX_HOURS = 10.5
 
 
@@ -62,7 +64,7 @@ def tags(values) -> list[str]:
     return out
 
 
-def is_complete(run: dict | None, max_episodes: int) -> bool:
+def is_complete(run: dict | None, max_steps: int) -> bool:
     if run is None:
         return False
     summary = run.get("summary") or {}
@@ -71,11 +73,14 @@ def is_complete(run: dict | None, max_episodes: int) -> bool:
             summary = json.loads(summary)
         except ValueError:
             summary = {}
+    steps = summary.get("steps")
+    if steps is None:
+        steps = summary.get("episodes")
     try:
-        episodes = int(summary.get("episodes") or 0)
+        steps = int(steps or 0)
     except (TypeError, ValueError):
-        episodes = 0
-    if episodes >= int(max_episodes):
+        steps = 0
+    if steps >= int(max_steps):
         return True
     if summary.get("complete") is True:
         return True
@@ -85,8 +90,9 @@ def is_complete(run: dict | None, max_episodes: int) -> bool:
 async def pending(conn, project: dict, refill: dict,
                   blacklist: set[str] | None = None) -> list[str]:
     """Queue order minus runs that are finished and tags a flow blacklisted."""
-    max_episodes = int(refill.get("max_episodes") or DEFAULT_MAX_EPISODES)
-    queue = tags(refill.get("queue"))
+    max_steps = int(refill.get("max_steps") or refill.get("max_episodes")
+                    or DEFAULT_MAX_STEPS)
+    queue = tags(refill.get("targets") or refill.get("queue"))
     if not queue:
         runs = await runs_store.list_runs(conn, project["id"], limit=1000)
         runs.sort(key=lambda item: (item.get("created_at") or 0,
@@ -98,7 +104,7 @@ async def pending(conn, project: dict, refill: dict,
         if not tag or tag in skipped:
             continue
         run = await runs_store.by_key(conn, project["id"], tag)
-        if is_complete(run, max_episodes):
+        if is_complete(run, max_steps):
             continue
         kept.append(tag)
     return kept
@@ -107,9 +113,10 @@ async def pending(conn, project: dict, refill: dict,
 def _spec(project: dict, refill: dict, queue: list[str],
           blacklist: set[str]) -> dict:
     spec = {
-        "queue": queue,
-        "max_episodes": int(refill.get("max_episodes")
-                            or DEFAULT_MAX_EPISODES),
+        "targets": queue,
+        "max_steps": int(refill.get("max_steps")
+                         or refill.get("max_episodes")
+                         or DEFAULT_MAX_STEPS),
         "max_hours": float(refill.get("max_hours")
                            or ((project.get("config") or {}).get("exec") or {})
                            .get("max_hours") or DEFAULT_MAX_HOURS),

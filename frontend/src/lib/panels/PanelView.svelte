@@ -243,7 +243,7 @@
 	}
 
 	/**
-	 * Rows for the 3D cloud: one point per episode (x, y, z joined on the
+	 * Rows for the 3D cloud: one point per step (x, y, z joined on the
 	 * step) or one per run when the panel counts runs. A fourth metric, if
 	 * configured, colours the points.
 	 */
@@ -257,7 +257,7 @@
 		};
 		const rows: number[][] = [];
 		const labels: string[] = [];
-		if ((c.mode ?? 'episodes') === 'runs') {
+		if ((c.mode ?? 'steps') === 'runs') {
 			for (const r of runs) {
 				const s = summaryOf(r);
 				const v = [Number(s[axes.x]), Number(s[axes.y]), Number(s[axes.z])];

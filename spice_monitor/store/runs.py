@@ -1,6 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-or-later
 
-"""Run rows: one per tracked thing (a protein lineage, a training script)."""
+"""Run rows: one per tracked thing (a model, a sweep trial, a lineage)."""
 from __future__ import annotations
 
 import json

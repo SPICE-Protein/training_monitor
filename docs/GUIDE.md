@@ -12,6 +12,7 @@ The [README](../README.md) covers the product, quick start and deployment. This 
   - [Workspace files](#workspace-files)
   - [One-shot imports](#one-shot-imports)
   - [3D and molecular media](#3d-and-molecular-media)
+  - [Profiles](#profiles)
   - [SPICE post-train preset](#spice-post-train-preset)
   - [Agents and MCP](#agents-and-mcp)
 - [Dashboard](#dashboard)
@@ -193,16 +194,26 @@ A model output can be a protein structure or a mesh, and the panel routes on the
 
 The `model3d` panel takes a media key and an optional `format` of `auto`, `molecule` or `mesh`. `auto` uses the media type, which is the right answer unless a trainer labels files badly. A separate `cloud3d` panel plots metrics in space and never parses a file: three metric keys for the axes and an optional fourth to colour points, drawn with ECharts GL. The run page's media tab previews the same assets inline, in the viewer its media type names.
 
+## Profiles
+
+A project's `kind` selects a profile. The profile decides which source reads the project's files, which session driver owns its state, which flows a new project starts with, and how the dashboard labels progress. `GET /api/v1/profiles` returns those descriptors and `GET /api/v1/sources` returns every source type, including the ones a profile contributes. The wizard and the settings page read both, so a new profile does not need a frontend change.
+
+`generic` is the default: CSV directory or TensorBoard logdir, step-based sessions and no state directory. `spice-posttrain` is the built-in preset described below. A profile is a module under `spice_monitor/profiles/`; it registers its source and session driver, then declares its defaults.
+
+### The generic session driver
+
+A queue entry is a run key. The budget is `max_steps`. A session that ends `complete` is applied, and progress comes from the run summary the trainer publishes, usually through the session heartbeat. A completed session that reports no step count counts as the whole target, so a one-shot training script does not run forty times. There is no state directory to merge, so a generic job works with any adapter that can push a command and collect its output.
+
 ### SPICE post-train preset
 
-A project with this config scans the SPICE build directory every 15 seconds:
+A project created with the `spice-posttrain` profile and this config scans the SPICE build directory every 15 seconds:
 
 ```json
 {"source": {"type": "spice-state", "build_dir": "/root/spice_posttrain/build/kaggle_posttrain"},
  "adapter": "none"}
 ```
 
-The watcher reads `state/runs/posttrain/<tag>/{metrics,coverage,pathb_candidates}.csv`, follows the supervisor log for the queue order, and builds the summary the SPICE layout reads. The ingest path and the dashboard are the same as for any other project.
+The profile's driver treats a queue entry as a protein tag and the budget as episodes. The watcher reads `state/runs/posttrain/<tag>/{metrics,coverage,pathb_candidates}.csv`, follows the supervisor log for the queue order, and builds the summary the SPICE layout reads. A finished session's `checkpoints/posttrain` tree is merged back into the state directory with the regression guard described under Execution. The ingest path, flows and dashboard are the same as for any other project.
 
 `tools/patrol.py` is a read-only health check that goes through the API instead of a shell. It reads the project's runs and the supervisor log, then reports the current session and how long it has run against its budget, the harvests and failures of the last day, and how much of the queue is done. With `--ssh root@host` it also checks RAM, disk, `spice-monitor.service` and the supervisor process on the training box. Exit 0 means every check passed, 1 means something needs a human, and 2 means the monitor could not be read, so the script can stand in a cron job:
 
@@ -318,7 +329,9 @@ Both directions accept a one-off private key or password for the first contact, 
 
 Use Test login afterwards, which runs `ssh -i <key> -o BatchMode=yes <host> true`. Creating a Slurm project in the wizard checks the same thing before it continues, so a wrong host or an uninstalled key is caught before the first session. The private key never leaves the host; backing up `var/` carries it.
 
-One job at a time. Each session writes `state/job.json`, versions the state dataset, pushes, polls until terminal, downloads the harvest, then merges it. `merge_harvest` refuses a harvest whose `next_episode` is not ahead of the state on disk, and keeps the old `buffer.npz` when the harvest does not carry one. Kaggle credentials come from the host's `~/.kaggle/kaggle.json`; they are never stored in the database.
+One job at a time. The executor pushes a session, polls until terminal, collects its output, then asks the project's profile driver what that output means. A job spec uses `targets` for the queue and `max_steps` for the per-target budget; `queue` and `max_episodes` are the older names and still work.
+
+The SPICE driver writes `state/job.json`, versions the state dataset, downloads the session output and merges it. `merge_harvest` refuses a harvest whose `next_episode` is not ahead of the state on disk, and keeps the old `buffer.npz` when the harvest does not carry one. The generic driver has no state directory: a completed session is applied as-is. Kaggle credentials come from the host's `~/.kaggle/kaggle.json`; they are never stored in the database.
 
 Sessions run from the project page (or `spice-monitor exec`). A crashed session raises the `failures` counter the flow sees.
 
@@ -332,15 +345,15 @@ A project that should keep training without someone at the keyboard opts in with
           "kernel_dir": "/root/spice_posttrain/kaggle_posttrain/kernel_v3",
           "state_dataset": "owner/spice-posttrain-state",
           "env_manifest": "/root/spice_posttrain/configs/posttrain_env.json"},
- "refill": {"enabled": true, "queue": ["1hyq", "1nar", "3bh0"],
-            "max_episodes": 20, "max_hours": 10.5}}
+ "refill": {"enabled": true, "targets": ["run-a", "run-b"],
+            "max_steps": 20, "max_hours": 10.5}}
 ```
 
-`env_manifest` is optional. When it names a JSON file keyed by run, the executor copies that run's pH, temperature and ionic strength into `state/job.json` before each session, so a lineage keeps the environment it was trained under.
+`env_manifest` is optional. When it names a JSON file keyed by run, the executor merges that run's environment into the session payload, so a lineage keeps the conditions it was trained under. The SPICE driver narrows the manifest to pH, temperature and ionic strength; the generic driver passes the whole object.
 
-The server checks opted-in projects once a minute. When no job is queued or running and the last one ended `done`, it starts a job for the unfinished part of the queue. `queue` is optional; without it the project's runs are used in creation order, which is the order the SPICE source discovers them. A run counts as finished when its summary says complete, its episode count reached `max_episodes`, or its state is `done`. Tags a flow blacklisted are carried into the next job and skipped.
+The server checks opted-in projects once a minute. When no job is queued or running and the last one ended `done`, it starts a job for the unfinished part of the queue. `targets` is optional; `queue` is its older name. Without either, the project's runs are used in creation order. A run counts as finished when its summary says complete, its step count reached `max_steps`, or its state is `done`. Targets a flow blacklisted are carried into the next job and skipped.
 
-A job that ended `failed`, `stopped` or `canceled` waits for a person. Retrying it on a timer would hide the reason and, on a remote kernel, could push a second session beside one that is still running. A restart follows the same rule. The server adopts a session the old process left running, waits for it and harvests it instead of submitting another, and skips runs that already reached their episode target. Session progress is written to the job row, so a deploy does not restart the queue from zero.
+A job that ended `failed`, `stopped` or `canceled` waits for a person. Retrying it on a timer would hide the reason and, on a remote kernel, could push a second session beside one that is still running. A restart follows the same rule. The server adopts a session the old process left running, waits for it and harvests it instead of submitting another, and skips runs that already reached their step budget. Session progress is written to the job row, so a deploy does not restart the queue from zero.
 
 ### Placement
 
@@ -381,7 +394,7 @@ A finding is raised once, not every minute. It resolves when the next check no l
 
 ### Flows
 
-A flow is `{nodes, edges}` and runs on one trigger: `harvest.done`, `session.failed`, `run.finished`, `run.stalled`, `run.diverged`, `run.nan`, `manual`.
+A flow is `{nodes, edges}` and runs on one trigger: `session.done`, `session.failed`, `run.finished`, `run.stalled`, `run.diverged`, `run.nan`, `manual`. `harvest.done` is the older name for `session.done` and still matches.
 
 | Node | What it does |
 | --- | --- |
@@ -392,7 +405,7 @@ A flow is `{nodes, edges}` and runs on one trigger: `harvest.done`, `session.fai
 | merge | Joins branches |
 | note | Comment, never executed |
 
-`next_target` moves to the next queued run; `next_protein` is its older name and still works.
+`next_target` moves to the next queued run; `next_protein` is its older name and still works. The context carries both `next_step`/`max_steps` and the older `next_ep`/`max_episodes` names.
 
 Conditions are parsed with `ast` and walked against a whitelist (no `eval`, no attribute access into Python types). Lua runs with `os`, `io`, `package`, `debug`, `load*`, `dofile` and `require` removed, and an instruction budget that stops runaway loops. It is isolation for scripts written by the people who run the monitor, not a hostile-code sandbox.
 
@@ -404,14 +417,14 @@ The dry-run dialog runs the saved flow against a context you type in and shows t
 
 ### Run DAGs
 
-A run DAG lays out long-running work and the steps that wait on it: this session, then that evaluation, then a harvest if the numbers hold. It is a second document type with its own execution record; the two share the editor, the expression language and the project's permissions.
+A run DAG lays out long-running work and the steps that wait on it: this session, then that evaluation, then a state merge if the numbers hold. It is a second document type with its own execution record; the two share the editor, the expression language and the project's permissions.
 
 | Node | What it does |
 | --- | --- |
 | run | Create or find a tracked run. Succeeds as soon as the row exists. |
-| session | Run the executor over a queue and wait for the job to finish. |
+| session | Run the executor over a list of targets and wait for the job to finish. |
 | eval | Read a run's latest metrics and test an expression. |
-| harvest | Merge a harvested directory into the project state. |
+| state | Merge a session output directory into the project state, when the profile has one. Saved graphs that call it `harvest` still run. |
 | condition | Branch on an expression, on `true` and `false` ports. |
 | merge | Join branches. |
 | note | Comment, never executed. |
@@ -500,7 +513,7 @@ A halving sweep runs every trial at a small budget first and grows only the surv
  "halving": {"factor": 3, "rounds": 3, "start_resource": 5, "scale": 3}}
 ```
 
-The creation budget is the size of round 0: each trial is queued with `resource: 5` and `rung: 0`. When every trial on a rung is terminal, the best third of the scored ones is queued again with the same parameters at three times the budget; round 1 runs at 15, round 2 at 45. A launched trial writes its rung's resource over the caller's `max_episodes`, which for the SPICE preset is episodes. The sweep closes after the last declared round or as soon as no trial survives. A slow session holds its rung and delays promotion rather than being skipped. Halving does not combine with `early_stop` or `pruning`, because both compare one objective across trials at different budgets.
+The creation budget is the size of round 0: each trial is queued with `resource: 5` and `rung: 0`. When every trial on a rung is terminal, the best third of the scored ones is queued again with the same parameters at three times the budget; round 1 runs at 15, round 2 at 45. A launched trial writes its rung's resource over the caller's `max_steps`, which the SPICE preset measures in episodes. The sweep closes after the last declared round or as soon as no trial survives. A slow session holds its rung and delays promotion rather than being skipped. Halving does not combine with `early_stop` or `pruning`, because both compare one objective across trials at different budgets.
 
 #### External suggesters
 

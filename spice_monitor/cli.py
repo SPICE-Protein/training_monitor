@@ -21,7 +21,6 @@ import uuid
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from .store import flows as flows_store
 from .store import graphs as graphs_store
 from .store import jobs as jobs_store
 from .store import orgs as orgs_store
@@ -138,7 +137,7 @@ async def cmd_org(args) -> int:
 
 
 async def cmd_project(args) -> int:
-    from .exec.flow.defaults import default_for
+    from .exec.flow.defaults import create_defaults
 
     async with await _connect(args.db) as conn:
         if args.project_cmd == "create":
@@ -159,10 +158,7 @@ async def cmd_project(args) -> int:
             await projects_store.create(
                 conn, pid, org["id"], args.slug.lower(), args.name, "",
                 args.kind, config, None, now)
-            await flows_store.create(conn, pid, "failed",
-                                     default_for("session.failed"))
-            await flows_store.create(conn, pid, "harvest",
-                                     default_for("harvest.done"))
+            await create_defaults(conn, pid, args.kind)
             await conn.commit()
             print(pid)
         elif args.project_cmd == "list":
@@ -175,8 +171,10 @@ async def cmd_project(args) -> int:
 
 async def cmd_exec(args) -> int:
     from .adapters import registry
+    from .exec.drivers import driver_for
     from .exec.executor import JobRunner, load_flows
-    from .exec.state_store import KaggleStateStore, LocalStateStore
+    from .exec.state_store import for_session
+    from .profiles import registry as profiles
 
     async with await _connect(args.db) as conn:
         project = as_row(await conn.execute(
@@ -186,8 +184,8 @@ async def cmd_exec(args) -> int:
             print("no such project", file=sys.stderr)
             return 1
         config = json.loads(project["config"] or "{}")
-        spec = {"queue": args.queue.split(),
-                "max_episodes": args.max_ep,
+        spec = {"targets": args.queue.split(),
+                "max_steps": args.max_ep,
                 "max_hours": args.max_hours}
         if args.overrides:
             spec["overrides"] = {
@@ -195,16 +193,19 @@ async def cmd_exec(args) -> int:
                 (item.split("=") for item in args.overrides.split(","))}
         adapter = registry.build(config.get("adapter", "none"),
                                  config.get("exec") or {})
+        driver_cls = driver_for(profiles.get(project.get("kind")).driver)
+        probe = driver_cls(args.db, project["id"], config, spec,
+                           adapter=adapter)
         build = (config.get("source") or {}).get("build_dir", "")
-        state_dir = os.path.join(build, "state") if build else ""
-        store = (KaggleStateStore(adapter, state_dir,
-                                  os.path.join(build, "state_pkg"))
-                 if adapter.name == "kaggle" else LocalStateStore(state_dir))
+        store = for_session(
+            adapter, probe.state_dir(),
+            os.path.join(build, "state_pkg") if build else "")
         job_id = await jobs_store.create(conn, project["id"], spec)
         await conn.commit()
         flows = await load_flows(conn, project["id"])
     runner = JobRunner(args.db, project["id"], job_id, adapter, store, config,
-                       flows, poll_s=args.poll, project_label=project["slug"])
+                       flows, poll_s=args.poll, project_label=project["slug"],
+                       profile=project.get("kind") or "")
     await runner.run()
     return 0
 

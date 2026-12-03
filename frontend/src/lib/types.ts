@@ -35,6 +35,8 @@ export type ProjectConfig = {
 	};
 	refill?: {
 		enabled?: boolean;
+		targets?: string[];
+		max_steps?: number;
 		queue?: string[];
 		max_episodes?: number;
 		max_hours?: number;
@@ -372,4 +374,40 @@ export type DashboardPreset = {
 	kind: string;
 	label: string;
 	description: string;
+};
+
+export type SourceField = {
+	name: string;
+	label: string;
+	type?: 'text' | 'number' | 'bool';
+	required?: boolean;
+	placeholder?: string;
+	default?: string | number | boolean;
+	help?: string;
+};
+
+export type SourceSchema = {
+	type: string;
+	label: string;
+	description: string;
+	fields: SourceField[];
+};
+
+export type ProfileRunCard = { label: string; key: string; max?: string };
+
+export type Profile = {
+	key: string;
+	label: string;
+	description: string;
+	source_types: string[];
+	default_flows: string[];
+	layout: string;
+	run_cards: ProfileRunCard[];
+	metric_keys: string[];
+	table_labels: Record<string, string>;
+	progress: string;
+	progress_plural: string;
+	target_label: string;
+	placeholders: Record<string, string>;
+	notes: string[];
 };

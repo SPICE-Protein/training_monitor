@@ -5,7 +5,7 @@
 Nodes never touch the outside world. They append to a decision object, and
 the executor applies it once, after the whole flow has run. If a node raises,
 times out or the decision is not valid, the executor ignores the run and
-falls back to its conservative default (continue the same protein).
+falls back to its conservative default (continue the same target).
 """
 from __future__ import annotations
 
@@ -87,7 +87,11 @@ def _run_node(node: dict, ctx: dict, decision: dict) -> tuple[str, object]:
             raise FlowError(f"unknown action {action!r}")
         value = data.get("value")
         decision["actions"].append({"action": action, "value": value})
-        if action in ("continue", "next_protein", "retry", "stop"):
+        # `next_target` is the name the docs and the executor use; the older
+        # `next_protein` still works. Both must set the decision, otherwise an
+        # action node appends to `actions` and the executor falls back to
+        # `continue`, silently ignoring the branch.
+        if action in ("continue", "next_target", "next_protein", "retry", "stop"):
             decision["decision"] = action
         elif action == "patch_spec" and isinstance(value, dict):
             decision["patch"].update(value)
@@ -106,7 +110,7 @@ def _run_node(node: dict, ctx: dict, decision: dict) -> tuple[str, object]:
             action = result["action"]
             decision["actions"].append({"action": action,
                                         "value": result.get("value")})
-            if action in ("continue", "next_protein", "retry", "stop"):
+            if action in ("continue", "next_target", "next_protein", "retry", "stop"):
                 decision["decision"] = action
             elif action == "patch_spec" and isinstance(result.get("patch"), dict):
                 decision["patch"].update(result["patch"])

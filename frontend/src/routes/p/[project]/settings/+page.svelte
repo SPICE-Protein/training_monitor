@@ -11,7 +11,7 @@
 	import Select from '#lib/components/ui/select.svelte';
 	import Textarea from '#lib/components/ui/textarea.svelte';
 	import { session } from '#lib/session.svelte';
-	import type { AdapterSchema, Project } from '#lib/types';
+	import type { AdapterSchema, Project, Profile, SourceSchema } from '#lib/types';
 	import { copyText } from '#lib/clipboard';
 	import { BellRing, Check, Copy, KeyRound, Trash2 } from 'lucide-svelte';
 
@@ -19,13 +19,15 @@
 	let name = $state('');
 	let description = $state('');
 	let sourceType = $state('csv-dir');
-	let watchDir = $state('');
+	let sourceValues = $state<Record<string, string>>({});
 	let adapter = $state('none');
 	let execValues = $state<Record<string, string>>({});
 	let adapters = $state<AdapterSchema[]>([]);
+	let profiles = $state<Profile[]>([]);
+	let sourceSchemas = $state<SourceSchema[]>([]);
 	let refillEnabled = $state(false);
 	let refillQueue = $state('');
-	let refillEpisodes = $state('');
+	let refillSteps = $state('');
 	let members = $state<any[]>([]);
 	let tokens = $state<any[]>([]);
 	let error = $state('');
@@ -62,9 +64,11 @@
 			name = project.name;
 			description = project.description;
 			sourceType = project.config?.source?.type ?? 'csv-dir';
-			watchDir = sourceType === 'spice-state'
-				? (project.config?.source?.build_dir ?? '')
-				: (project.config?.source?.dir ?? '');
+			sourceValues = Object.fromEntries(
+				Object.entries(project.config?.source ?? {})
+					.filter(([key, value]) => key !== 'type' && value != null)
+					.map(([key, value]) => [key, String(value)])
+			);
 			adapter = project.config?.adapter ?? 'none';
 			execValues = Object.fromEntries(
 				Object.entries((project.config?.exec ?? {}) as Record<string, unknown>).map(([key, value]) => [
@@ -74,8 +78,12 @@
 			);
 			const refill = project.config?.refill ?? {};
 			refillEnabled = Boolean(refill.enabled);
-			refillQueue = (refill.queue ?? []).join(', ');
-			refillEpisodes = refill.max_episodes ? String(refill.max_episodes) : '';
+			refillQueue = (refill.targets ?? refill.queue ?? []).join(', ');
+			refillSteps = refill.max_steps
+				? String(refill.max_steps)
+				: refill.max_episodes
+					? String(refill.max_episodes)
+					: '';
 			members = (await api.get<{ members: any[] }>(`/api/v1/projects/${project.id}/members`)).members;
 			const all = await api.get<{ tokens: any[] }>('/api/v1/auth/tokens');
 			tokens = all.tokens.filter((t) => t.project_id === project?.id);
@@ -95,10 +103,31 @@
 	const adapterFields = $derived(
 		adapters.find((item) => item.name === adapter)?.fields ?? []
 	);
+	const profile = $derived(profiles.find((item) => item.key === project?.kind));
+	const sourceInfo = $derived(sourceSchemas.find((item) => item.type === sourceType));
+	const sourceFields = $derived(sourceInfo?.fields ?? []);
+
+	function chooseSource(type: string) {
+		sourceType = type;
+		const schema = sourceSchemas.find((item) => item.type === type);
+		sourceValues = Object.fromEntries(
+			(schema?.fields ?? [])
+				.filter((field) => field.default !== undefined)
+				.map((field) => [field.name, String(field.default)])
+		);
+	}
 
 	$effect(() => {
-		api.get<{ adapters: AdapterSchema[] }>('/api/v1/exec/adapters')
-			.then((out) => { adapters = out.adapters; })
+		Promise.all([
+			api.get<{ adapters: AdapterSchema[] }>('/api/v1/exec/adapters'),
+			api.get<{ profiles: Profile[] }>('/api/v1/profiles'),
+			api.get<{ sources: SourceSchema[] }>('/api/v1/sources')
+		])
+			.then(([a, p, s]) => {
+				adapters = a.adapters;
+				profiles = p.profiles;
+				sourceSchemas = s.sources;
+			})
 			.catch(() => { adapters = []; });
 	});
 
@@ -137,9 +166,13 @@
 		error = '';
 		try {
 			const config = { ...(project.config ?? {}) };
-			const source: Record<string, string> = { type: sourceType };
-			if (sourceType === 'spice-state') source.build_dir = watchDir;
-			else if (sourceType === 'csv-dir' || sourceType === 'event-dir') source.dir = watchDir;
+			const source: Record<string, string | number | boolean> = { type: sourceType };
+			for (const field of sourceFields) {
+				const raw = (sourceValues[field.name] ?? '').trim();
+				if (!raw) continue;
+				source[field.name] =
+					field.type === 'number' ? Number(raw) : field.type === 'bool' ? raw === 'true' : raw;
+			}
 			config.source = source;
 			config.adapter = adapter;
 			// Before the catalog arrives the form has no fields; saving then
@@ -159,14 +192,16 @@
 				.split(/[,\s]+/)
 				.map((tag) => tag.trim().toLowerCase())
 				.filter(Boolean);
-			if (queue.length) refill.queue = queue;
-			else delete refill.queue;
-			const episodes = Number(refillEpisodes);
-			if (refillEpisodes.trim() && Number.isFinite(episodes) && episodes > 0) {
-				refill.max_episodes = episodes;
+			if (queue.length) refill.targets = queue;
+			else delete refill.targets;
+			delete refill.queue;
+			const steps = Number(refillSteps);
+			if (refillSteps.trim() && Number.isFinite(steps) && steps > 0) {
+				refill.max_steps = steps;
 			} else {
-				delete refill.max_episodes;
+				delete refill.max_steps;
 			}
+			delete refill.max_episodes;
 			config.refill = refill;
 			const out = await api.patch<{ project: Project }>(`/api/v1/projects/${project.id}`, {
 				name, description, config
@@ -298,27 +333,50 @@
 				</div>
 				<div>
 					<Label for="ssource">Source</Label>
-					<Select id="ssource" bind:value={sourceType}>
-						<option value="csv-dir">Directory of runs</option>
-						<option value="event-dir">TensorBoard event logdir</option>
-						<option value="spice-state">SPICE state directory</option>
+					<Select
+						id="ssource"
+						value={sourceType}
+						onchange={(e) => chooseSource((e.currentTarget as HTMLSelectElement).value)}
+					>
+						{#each sourceSchemas.filter((item) => !profile || profile.source_types.includes(item.type)) as item (item.type)}
+							<option value={item.type}>{item.label}</option>
+						{/each}
 						<option value="ingest">Push only</option>
 					</Select>
 				</div>
-				{#if sourceType !== 'ingest'}
+				{#each sourceFields as field (field.name)}
 					<div class="sm:col-span-2">
 						<div class="flex items-center justify-between gap-2">
-							<Label for="sbuild">{sourceType === 'csv-dir' ? 'Runs directory' : sourceType === 'event-dir' ? 'TensorBoard logdir' : 'Build directory'}</Label>
+							<Label for={`ssource-${field.name}`}>
+								{field.label}{field.required ? '' : ' (optional)'}
+							</Label>
 							<Button variant="ghost" size="sm" href={`/p/${project.slug}/files`}>Browse files</Button>
 						</div>
-						<Input id="sbuild" bind:value={watchDir}
-							placeholder={sourceType === 'csv-dir' ? '/data/experiments' : sourceType === 'event-dir' ? '/data/tensorboard' : '/root/spice_posttrain/build/kaggle_posttrain'} />
+						{#if field.type === 'bool'}
+							<Select
+								id={`ssource-${field.name}`}
+								value={sourceValues[field.name] ?? 'true'}
+								onchange={(e) => (sourceValues[field.name] = (e.currentTarget as HTMLSelectElement).value)}
+							>
+								<option value="true">yes</option>
+								<option value="false">no</option>
+							</Select>
+						{:else}
+							<Input
+								id={`ssource-${field.name}`}
+								type={field.type === 'number' ? 'number' : 'text'}
+								placeholder={field.placeholder ?? ''}
+								value={sourceValues[field.name] ?? ''}
+								oninput={(e) => (sourceValues[field.name] = (e.currentTarget as HTMLInputElement).value)}
+							/>
+						{/if}
+						{#if field.help}
+							<p class="mt-1.5 text-xs text-muted-foreground">{field.help}</p>
+						{/if}
 					</div>
-				{/if}
-				{#if sourceType === 'event-dir'}
-					<p class="text-xs text-muted-foreground sm:col-span-2">
-						Each directory holding <code>events.out.tfevents.*</code> is one run. <code>rank0</code>/<code>rank1</code> subdirectories merge into their parent, so a DDP job stays one run.
-					</p>
+				{/each}
+				{#if sourceInfo}
+					<p class="text-xs text-muted-foreground sm:col-span-2">{sourceInfo.description}</p>
 				{/if}
 				<div class="sm:col-span-2">
 					<Label for="sdesc">Description</Label>
@@ -377,7 +435,7 @@
 					</p>
 					<div class="mt-3 grid gap-3 sm:grid-cols-2">
 						<div>
-							<Label for="srefillq">Queue (optional)</Label>
+							<Label for="srefillq">Targets (optional)</Label>
 							<Input
 								id="srefillq"
 								bind:value={refillQueue}
@@ -385,11 +443,11 @@
 							/>
 						</div>
 						<div>
-							<Label for="srefillep">Max episodes per run</Label>
+							<Label for="srefillep">Max steps per run</Label>
 							<Input
 								id="srefillep"
 								type="number"
-								bind:value={refillEpisodes}
+								bind:value={refillSteps}
 								placeholder="40"
 							/>
 						</div>
@@ -486,11 +544,11 @@
 			<div class="flex flex-wrap items-end gap-2">
 				<div class="w-36">
 					<Label for="irun">Run key</Label>
-					<Input id="irun" bind:value={importRun} class="h-8" placeholder="1hyq" />
+					<Input id="irun" bind:value={importRun} class="h-8" placeholder={profile?.placeholders?.import_run ?? 'run-1'} />
 				</div>
 				<div class="flex-1">
 					<Label for="ipath">Event directory</Label>
-					<Input id="ipath" bind:value={importPath} class="h-8" placeholder="/data/runs/1hyq/tb" />
+					<Input id="ipath" bind:value={importPath} class="h-8" placeholder="/data/runs/run-a/tb" />
 				</div>
 				<Button size="sm" variant="outline" onclick={importTensorboard}>Import</Button>
 				<Button size="sm" variant="ghost" href={`/p/${project.slug}/files`}>Upload to workspace</Button>

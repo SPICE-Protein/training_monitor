@@ -227,11 +227,11 @@ def _as_channel(target) -> dict:
 
 
 # ------------------------------------------------------------------ delivery
-def describe(project: str, protein: str, decision: dict, next_ep=None,
+def describe(project: str, target: str, decision: dict, next_ep=None,
              max_ep=None) -> str:
-    """One line for an alert. `protein` is the run key, whatever it names."""
+    """One line for an alert. `target` is the run key, whatever it names."""
     bit = decision.get("decision") or "no decision"
-    parts = [f"[{project}] {protein}: {bit}"]
+    parts = [f"[{project}] {target}: {bit}"]
     if next_ep is not None and max_ep is not None:
         parts.append(f"ep {next_ep}/{max_ep}")
     reason = decision.get("reason") or ""

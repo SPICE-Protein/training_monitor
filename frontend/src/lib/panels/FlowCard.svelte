@@ -17,6 +17,7 @@
 		run: 'border-brand/60 text-brand',
 		session: 'border-sky-400/50 text-sky-300',
 		eval: 'border-purple-400/50 text-purple-300',
+		state: 'border-emerald-400/50 text-emerald-300',
 		harvest: 'border-emerald-400/50 text-emerald-300'
 	};
 	const runState = $derived((data as any).runState as string | undefined);
@@ -41,8 +42,8 @@
 							: kind === 'run' || kind === 'eval'
 								? (data as any).run_key
 								: kind === 'session'
-									? (data as any).queue
-									: kind === 'harvest'
+									? ((data as any).targets ?? (data as any).queue)
+									: kind === 'state' || kind === 'harvest'
 										? (data as any).path
 										: ''
 	);

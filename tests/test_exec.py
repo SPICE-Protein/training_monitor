@@ -9,7 +9,8 @@ from sqlalchemy import select
 
 from spice_monitor.exec.executor import JobRunner
 from spice_monitor.exec.flow.defaults import failed_flow, harvest_flow
-from spice_monitor.exec.state_store import LocalStateStore, merge_harvest, read_latest
+from spice_monitor.exec.state_store import LocalStateStore
+from spice_monitor.profiles.spice.state import merge_harvest, read_latest
 from spice_monitor.store import db, sweeps
 from spice_monitor.store.models import (ExecJob, Org, Project, Run, RunSession)
 
@@ -73,7 +74,8 @@ def _runner(tmp_path, adapter, spec=None):
     notes = []
     runner = JobRunner(db_path, "p", "j", adapter,
                        LocalStateStore(str(build / "state")), config, _flows(),
-                       poll_s=0, logger=notes.append)
+                       poll_s=0, logger=notes.append,
+                       profile="spice-posttrain")
     return runner, db_path, build, notes
 
 
@@ -104,8 +106,8 @@ def test_two_harvests_reach_max_episodes_and_finish(tmp_path):
     latest = read_latest(str(build / "state"))
     assert latest["next_episode"] == 2
     assert not (build / "harvest" / "1hyq_s01").exists()   # merged, then removed
-    rows = fetch(db_path, select(RunSession.state, RunSession.harvest_state))
-    assert [r["harvest_state"] for r in rows] == ["merged", "merged"]
+    rows = fetch(db_path, select(RunSession.state, RunSession.session_state))
+    assert [r["session_state"] for r in rows] == ["merged", "merged"]
 
 
 def test_a_run_that_already_reached_the_target_is_not_trained_again(tmp_path):
@@ -136,8 +138,8 @@ def test_a_session_left_by_a_dead_runner_is_adopted(tmp_path):
     assert adapter.pushed == 0
     assert _job(db_path)[0] == "done"
     assert read_latest(str(build / "state"))["next_episode"] == 2
-    rows = fetch(db_path, select(RunSession.state, RunSession.harvest_state))
-    assert [(r["state"], r["harvest_state"]) for r in rows] == [
+    rows = fetch(db_path, select(RunSession.state, RunSession.session_state))
+    assert [(r["state"], r["session_state"]) for r in rows] == [
         ("complete", "merged")]
 
 
@@ -238,9 +240,9 @@ def test_a_crashed_session_retries_then_stops(tmp_path):
     asyncio.run(runner.run())
     assert _job(db_path)[0] == "stopped"
     assert adapter.pushed == 3
-    rows = fetch(db_path, select(RunSession.state, RunSession.harvest_state))
+    rows = fetch(db_path, select(RunSession.state, RunSession.session_state))
     assert [r["state"] for r in rows] == ["error", "error", "error"]
-    assert [r["harvest_state"] for r in rows] == ["no checkpoint in output"] * 3
+    assert [r["session_state"] for r in rows] == ["no checkpoint in output"] * 3
     assert any("1hyq session 3" in n for n in notes)
 
 

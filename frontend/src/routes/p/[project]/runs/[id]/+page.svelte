@@ -14,11 +14,12 @@
 	import { lineOption } from '#lib/charts';
 	import { isMesh, isMolecule, meshFormat, moleculeFormat } from '#lib/media';
 	import { api, apiErrorMessage } from '#lib/api';
-	import type { Artifact, Media, Project, Run } from '#lib/types';
+	import type { Artifact, Media, Profile, Project, Run } from '#lib/types';
 	import { ago, fmt, humanize } from '#lib/format';
 	import { ArrowLeft, Share2, Trash2 } from 'lucide-svelte';
 
 	let project = $state<Project | null>(null);
+	let profile = $state<Profile | null>(null);
 	let run = $state<Run | null>(null);
 	let keys = $state<string[]>([]);
 	let selected = $state<string[]>([]);
@@ -131,7 +132,7 @@
 	});
 
 	const tableLabel = (kind: string) =>
-		kind === 'pathb' ? 'Path-B' : humanize(kind);
+		profile?.table_labels?.[kind] ?? humanize(kind);
 
 	/** A logged 3D asset previews in the viewer its media type names. */
 	const viewerFor = (mime: string): 'mesh' | 'molecule' | null =>
@@ -139,16 +140,21 @@
 
 	const statCards = $derived.by(() => {
 		const s = summary;
-		const q = ['best_q', 'last_q'].filter((k) => s[k] !== undefined);
-		if (q.length) {
-			const cards = q.map((k) => ({ label: humanize(k), value: fmt(s[k]) }));
-			cards.push({ label: 'Episodes', value: `${fmt(s.episodes ?? 0)}/${fmt(s.max_episodes ?? '—')}` });
-			if (s.pathb_n !== undefined) cards.push({ label: 'Path-B', value: fmt(s.pathb_n) });
-			return cards;
-		}
-		// Any other pipeline: show the summary the run actually published.
+		const cards = (profile?.run_cards ?? [])
+			.filter((card) => s[card.key] !== undefined)
+			.map((card) => ({
+				label: card.label,
+				value: card.max
+					? `${fmt(s[card.key] ?? 0)}/${fmt(s[card.max] ?? '—')}`
+					: fmt(s[card.key])
+			}));
+		if (cards.length) return cards;
+		// A profile without cards, or a run from another pipeline: show the
+		// summary the run actually published.
 		return Object.entries(s)
-			.filter(([k, v]) => k !== 'status' && k !== 'state' && (typeof v === 'number' || typeof v === 'string'))
+			.filter(([k, v]) => k !== 'status' && k !== 'state' &&
+				(typeof v === 'number' || typeof v === 'string') &&
+				!k.startsWith('max_') && k !== 'complete')
 			.slice(0, 4)
 			.map(([k, v]) => ({ label: humanize(k), value: fmt(v) }));
 	});
@@ -178,17 +184,22 @@
 				const out = await api.get<{ run: Run; keys: string[] }>(`/api/v1/runs/${id}`);
 				run = out.run;
 				keys = out.keys;
-				const { projects } = await api.get<{ projects: Project[] }>('/api/v1/projects');
+				const [{ projects }, { profiles }] = await Promise.all([
+					api.get<{ projects: Project[] }>('/api/v1/projects'),
+					api.get<{ profiles: Profile[] }>('/api/v1/profiles')
+				]);
 				project = projects.find((p) => p.slug === slug || p.id === slug) ?? null;
+				profile = profiles.find((item) => item.key === project?.kind) ?? null;
 				loadShares();
-				// Open on the loss curves, which every pipeline logs. A SPICE
-				// run keeps its own three, and anything else gets the first
-				// keys the run published.
+				// Open on the loss curves, which most pipelines log; otherwise
+				// the keys the project's profile recommends, otherwise the
+				// first keys the run published.
 				selected = keys.filter((k) =>
 					['train/loss', 'val/loss', 'eval/loss', 'loss'].includes(k)
 				);
 				if (!selected.length) {
-					selected = keys.filter((k) => ['b_q_mean', 'site_q_mean', 'fit_best'].includes(k));
+					const wanted = profile?.metric_keys ?? [];
+					selected = keys.filter((k) => wanted.includes(k));
 				}
 				if (!selected.length) selected = keys.slice(0, 3);
 				await loadSeries();

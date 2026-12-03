@@ -11,9 +11,7 @@ from sqlalchemy import select
 
 from ..store.db import connect
 from ..store.models import Project
-from .csv_dir import CsvDirSource
-from .event_dir import EventDirSource
-from .spice import SpiceSource
+from . import registry
 
 
 def source_for(project_id: str, config: dict | str | None):
@@ -23,17 +21,11 @@ def source_for(project_id: str, config: dict | str | None):
             config = json.loads(config or "{}")
         except ValueError:
             return None
+    # Importing the profile registry is what registers a profile's source
+    # type. `sources` itself must not depend on any one profile.
+    from ..profiles import registry as _profiles  # noqa: F401
     src = (config or {}).get("source") or {}
-    kind = src.get("type")
-    if kind == "spice-state" and src.get("build_dir"):
-        return SpiceSource(str(src["build_dir"]), project_id)
-    if kind == "csv-dir" and src.get("dir"):
-        return CsvDirSource(str(src["dir"]), project_id,
-                            str(src.get("metrics") or "metrics.csv"))
-    if kind in ("event-dir", "event-logdir", "tensorboard-dir") and src.get("dir"):
-        return EventDirSource(str(src["dir"]), project_id,
-                              bool(src.get("merge_ranks", True)))
-    return None
+    return registry.build(src, project_id)
 
 
 class SourceManager:

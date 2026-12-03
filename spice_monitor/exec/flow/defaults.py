@@ -1,10 +1,11 @@
 # SPDX-License-Identifier: AGPL-3.0-or-later
 
-"""Built-in flows that reproduce the supervisor's behaviour.
+"""Default flows a new project starts with.
 
-`harvest` continues the same protein until it reaches max_episodes, then
+`session` continues the same target until it reaches its step budget, then
 moves on. `failed` retries a crashed session up to three times, then stops.
-Both are ordinary documents, so the editor can open and change them.
+`harvest` is the older SPICE-named document and is kept for saved projects.
+All are ordinary documents, so the editor can open and change them.
 """
 from __future__ import annotations
 
@@ -74,6 +75,52 @@ def failed_flow() -> str:
 DEFAULTS = {"harvest": harvest_flow, "failed": failed_flow}
 
 
-def default_for(trigger: str) -> str:
-    name = "harvest" if trigger == "harvest.done" else "failed"
-    return DEFAULTS[name]()
+def session_flow() -> str:
+    """The generic post-session flow: continue until the budget, then move on."""
+    return _doc(
+        [
+            {"id": "trigger", "type": "trigger",
+             "position": {"x": 0, "y": 120},
+             "data": {"event": "session.done", "label": "Session done"}},
+            {"id": "done", "type": "condition",
+             "position": {"x": 260, "y": 120},
+             "data": {"expr": "ctx.next_step >= ctx.max_steps",
+                      "label": "Budget reached?"}},
+            {"id": "next", "type": "action",
+             "position": {"x": 540, "y": 40},
+             "data": {"action": "next_target", "label": "Next run"}},
+            {"id": "again", "type": "action",
+             "position": {"x": 540, "y": 200},
+             "data": {"action": "continue", "label": "Continue"}},
+        ],
+        [
+            {"id": "e1", "source": "trigger", "target": "done",
+             "sourceHandle": "out"},
+            {"id": "e2", "source": "done", "target": "next",
+             "sourceHandle": "true", "label": "yes"},
+            {"id": "e3", "source": "done", "target": "again",
+             "sourceHandle": "false", "label": "no"},
+        ])
+
+
+DEFAULTS["session"] = session_flow
+
+
+def default_for(name: str) -> str:
+    """A default flow by flow name or by the trigger it handles."""
+    if name in DEFAULTS:
+        return DEFAULTS[name]()
+    if name in ("session.done", "harvest.done"):
+        return session_flow()
+    return failed_flow()
+
+
+async def create_defaults(conn, project_id: str, kind: str) -> dict[str, str]:
+    """Create the flows this project's profile starts with."""
+    from ...profiles import registry
+    from ...store import flows as flows_store
+    created: dict[str, str] = {}
+    for name in registry.get(kind).default_flows:
+        created[name] = await flows_store.create(
+            conn, project_id, name, default_for(name))
+    return created

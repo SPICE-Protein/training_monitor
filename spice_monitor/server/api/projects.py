@@ -9,8 +9,8 @@ from fastapi import APIRouter, Depends, HTTPException
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 from ...auth import rbac
-from ...exec.flow.defaults import default_for
-from ...store import audit as audit_store, flows as flows_store, projects as projects_store, runs as runs_store, users as users_store
+from ...exec.flow.defaults import create_defaults
+from ...store import audit as audit_store, projects as projects_store, runs as runs_store, users as users_store
 from .schemas import MemberIn, ProjectIn, ProjectPatch
 from .access import _project, db, principal
 
@@ -57,15 +57,14 @@ async def create_project(body: ProjectIn,
             body.description, body.kind, body.config, who.user_id, now)
     except IntegrityError as exc:
         raise HTTPException(409, "slug already used in this org") from exc
-    await flows_store.create(conn, pid, "failed",
-                             default_for("session.failed"))
-    harvest_id = await flows_store.create(conn, pid, "harvest",
-                                          default_for("harvest.done"))
+    created = await create_defaults(conn, pid, body.kind)
+    primary = created.get("session") or created.get("harvest") or ""
     await audit_store.write(conn, who.user_id, "project.create", pid,
                             {"slug": body.slug.lower(), "name": body.name})
-    await projects_store.update(conn, pid, flow_id=harvest_id)
+    if primary:
+        await projects_store.update(conn, pid, flow_id=primary)
     await conn.commit()
-    return {"id": pid, "slug": body.slug.lower(), "flow_id": harvest_id}
+    return {"id": pid, "slug": body.slug.lower(), "flow_id": primary}
 
 
 @router.get("/projects/{pid}")

@@ -87,9 +87,9 @@ def test_tick_starts_one_job_for_an_idle_project(tmp_path):
     _run(path, "a", episodes=1)
     starter = Starter()
     assert asyncio.run(tick(path, starter)) == ["job1"]
-    assert starter.specs[0]["queue"] == ["a", "b"]
+    assert starter.specs[0]["targets"] == ["a", "b"]
     assert starter.specs[0]["refill"] is True
-    assert starter.specs[0]["max_episodes"] == 3
+    assert starter.specs[0]["max_steps"] == 3
     assert starter.specs[0]["max_hours"] == 4
 
 
@@ -125,7 +125,7 @@ def test_tick_carries_the_blacklist_from_the_last_job(tmp_path):
     _job(path, "done", spec={"queue": ["bad"], "blacklist": ["bad"]})
     starter = Starter()
     assert asyncio.run(tick(path, starter)) == ["job1"]
-    assert starter.specs[0]["queue"] == ["ok"]
+    assert starter.specs[0]["targets"] == ["ok"]
     assert starter.specs[0]["blacklist"] == ["bad"]
 
 

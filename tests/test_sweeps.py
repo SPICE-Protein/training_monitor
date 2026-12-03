@@ -433,7 +433,7 @@ def test_a_halving_trial_launches_at_its_rung_budget(client, monkeypatch):
         json={"spec": {"queue": ["exp"], "max_episodes": 40}})
     assert launched.status_code == 201, launched.text
     job = c.get(f"/api/v1/exec/jobs/{launched.json()['job']}").json()["job"]
-    assert job["spec"]["max_episodes"] == 7
+    assert job["spec"]["max_steps"] == 7
 
 
 def test_halving_rules_are_validated(client):

@@ -17,7 +17,8 @@
 	let error = $state('');
 	let open = $state(false);
 	let name = $state('new-flow');
-	let trigger = $state('harvest.done');
+	let trigger = $state('session.done');
+	let triggers = $state<string[]>(['session.done', 'session.failed', 'run.finished', 'manual']);
 	let busy = $state(false);
 
 	function starter(event: string) {
@@ -37,6 +38,8 @@
 			project = projects.find((p) => p.slug === slug || p.id === slug) ?? null;
 			if (!project) return;
 			flows = [];
+			const catalog = await api.get<{ triggers: string[] }>('/api/v1/flows/nodes');
+			triggers = catalog.triggers;
 			const list = await api.get<{ flows: { id: string }[] }>(`/api/v1/projects/${project.id}/flows`);
 			for (const item of list.flows) {
 				const full = await api.get<{ flow: Flow }>(`/api/v1/projects/${project.id}/flows/${item.id}`);
@@ -79,7 +82,7 @@
 			<p class="text-xs text-muted-foreground">{project?.name}</p>
 			<h1 class="text-xl font-semibold tracking-tight">Feedback flows</h1>
 			<p class="mt-1 text-xs text-muted-foreground">
-				A flow runs after each harvest or failed session and returns one decision for the executor.
+				A flow runs after each completed or failed session and returns one decision for the executor.
 			</p>
 		</div>
 		<Button onclick={() => (open = true)}><Plus size={15} /> New flow</Button>
@@ -124,15 +127,14 @@
 	<div class="space-y-3">
 		<div>
 			<Label for="fname">Name</Label>
-			<Input id="fname" bind:value={name} placeholder="my-harvest-flow" />
+			<Input id="fname" bind:value={name} placeholder="my-flow" />
 		</div>
 		<div>
 			<Label for="ftrigger">Trigger</Label>
 			<Select id="ftrigger" bind:value={trigger}>
-				<option value="harvest.done">harvest.done</option>
-				<option value="session.failed">session.failed</option>
-				<option value="run.finished">run.finished</option>
-				<option value="manual">manual</option>
+				{#each triggers as event (event)}
+					<option value={event}>{event}</option>
+				{/each}
 			</Select>
 		</div>
 	</div>

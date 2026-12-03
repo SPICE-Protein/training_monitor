@@ -7,8 +7,8 @@ call:
 
     import spice_track
     run = spice_track.init(server="https://monitor.example", token="spice_...",
-                           project="<project id>", run="1hyq", config={"lr": 3e-4})
-    run.log(step=1, b_q_mean=0.81, n_survivors=8)
+                           project="<project id>", run="run-a", config={"lr": 3e-4})
+    run.log(step=1, loss=0.81, accuracy=0.7)
     run.log_artifact("encoder", "checkpoints/ep12.pt", kind="model")
     run.finish()
 
@@ -43,7 +43,7 @@ USER_AGENT = "spice-track/1.0"
 
 # The dashboard routes a logged 3D asset to a renderer by media type, not by
 # the media key, so a project that outputs meshes and one that outputs
-# proteins can share the same panel type. Molecule formats are chemical/*,
+# molecules can share the same panel type. Molecule formats are chemical/*,
 # anything the mesh viewer understands is model/*.
 MIME_BY_SUFFIX = {
     ".pdb": "chemical/x-pdb",

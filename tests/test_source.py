@@ -5,7 +5,7 @@ import os
 
 from sqlalchemy import select
 
-from spice_monitor.sources.spice import SpiceSource, launched_proteins
+from spice_monitor.profiles.spice.source import SpiceSource, launched_proteins
 from spice_monitor.store import db, metrics
 from spice_monitor.store.models import Metric, Run
 

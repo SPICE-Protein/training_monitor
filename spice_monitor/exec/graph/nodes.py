@@ -5,7 +5,7 @@
 A run DAG differs from a flow in what a node does and how long it lives. A
 flow node is a pure function that returns a decision; a graph node starts a
 run or a session, waits for it, and passes values to the nodes behind it. The
-catalog stays deliberately small: run, session, eval, harvest, condition,
+catalog stays deliberately small: run, session, eval, state, condition,
 merge and note. No arbitrary script node, because that turns the monitor into
 a general workflow engine.
 
@@ -23,7 +23,7 @@ NODE_TYPES = [
         "description": "Create or find a tracked run. Finishes as soon as the run exists.",
         "fields": [
             {"name": "run_key", "label": "Run key", "type": "text",
-             "required": True, "placeholder": "1hyq"},
+             "required": True, "placeholder": "run-1"},
             {"name": "name", "label": "Display name", "type": "text"},
             {"name": "config", "label": "Run config (JSON)", "type": "json"},
         ],
@@ -32,11 +32,11 @@ NODE_TYPES = [
     {
         "type": "session",
         "title": "Session",
-        "description": "Run the executor over a queue. Finishes when the job is terminal.",
+        "description": "Run the executor over a list of targets. Finishes when the job is terminal.",
         "fields": [
-            {"name": "queue", "label": "Queue (comma separated run keys)", "type": "text",
-             "required": True, "placeholder": "1hyq, 2abc"},
-            {"name": "max_episodes", "label": "Max episodes", "type": "number"},
+            {"name": "targets", "label": "Targets (comma separated run keys)",
+             "type": "text", "required": True, "placeholder": "run-a, run-b"},
+            {"name": "max_steps", "label": "Step budget", "type": "number"},
             {"name": "max_hours", "label": "Session hours", "type": "number"},
             {"name": "fresh_state", "label": "Start from a fresh state", "type": "bool"},
         ],
@@ -50,19 +50,19 @@ NODE_TYPES = [
             {"name": "run_key", "label": "Run key", "type": "text",
              "required": True},
             {"name": "expr", "label": "Test", "type": "expr",
-             "placeholder": "ctx.loss < 0.2 and ctx.survivors >= 1"},
+             "placeholder": "ctx.loss < 0.2"},
         ],
         "outputs": ["metrics"],
     },
     {
-        "type": "harvest",
-        "title": "Harvest",
-        "description": "Merge a harvested session directory into the project's state.",
+        "type": "state",
+        "title": "State merge",
+        "description": "Merge a session output directory into the profile's state, when the profile has one.",
         "fields": [
-            {"name": "path", "label": "Harvest directory", "type": "text",
+            {"name": "path", "label": "Output directory", "type": "text",
              "required": True},
         ],
-        "outputs": ["harvest"],
+        "outputs": ["state"],
     },
     {
         "type": "condition",
@@ -90,6 +90,8 @@ NODE_TYPES = [
 ]
 
 _BY_TYPE = {node["type"]: node for node in NODE_TYPES}
+# Graphs saved before the neutral name use `harvest` for the same node.
+_BY_TYPE["harvest"] = _BY_TYPE["state"]
 DEFAULT_PORT = "out"
 
 
@@ -124,9 +126,15 @@ def validate(doc: dict) -> list[str]:
         data = node.get("data") or {}
         fields = _BY_TYPE[node_type]["fields"]
         for field in fields:
-            if field.get("required") and not str(data.get(field["name"]) or "").strip():
+            name = field["name"]
+            value = data.get(name)
+            # A graph saved before the generic name still says `queue`.
+            if (node_type == "session" and name == "targets"
+                    and not str(value or "").strip()):
+                value = data.get("queue")
+            if field.get("required") and not str(value or "").strip():
                 problems.append(
-                    f"{node_type} node {node.get('id')} needs {field['name']}")
+                    f"{node_type} node {node.get('id')} needs {name}")
         if node_type == "condition" and str(data.get("expr") or "").strip():
             problem = _expression_problem(str(data["expr"]))
             if problem:

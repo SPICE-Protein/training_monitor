@@ -17,7 +17,8 @@ from fastapi import APIRouter
 from . import (administration, alerts, artifacts, authentication,
                cluster_keys, datasets, execution, files, flows, git, imports,
                layouts, llm, notifications, organisations, panel_catalog,
-               projects, reports, run_graphs, runs, smtp, sweeps, tasks)
+               profiles, projects, reports, run_graphs, runs, smtp, sweeps,
+               tasks)
 from . import jobs
 from .access import _project
 from .jobs import _start_runner, _track_task, start_job
@@ -26,8 +27,8 @@ from .schemas import HeartbeatIn, IngestIn
 
 router = APIRouter(prefix="/api/v1")
 for module in (authentication, administration, cluster_keys, smtp, alerts,
-               organisations, projects, files, git, tasks, runs, imports, llm,
-               notifications, panel_catalog, execution, layouts, flows,
+               organisations, profiles, projects, files, git, tasks, runs,
+               imports, llm, notifications, panel_catalog, execution, layouts, flows,
                run_graphs, artifacts, reports, datasets, sweeps):
     router.include_router(module.router)
 

@@ -22,6 +22,7 @@
 		run: FlowCard,
 		session: FlowCard,
 		eval: FlowCard,
+		state: FlowCard,
 		harvest: FlowCard,
 		condition: FlowCard,
 		merge: FlowCard,
@@ -29,10 +30,11 @@
 	};
 
 	const DEFAULTS: Record<string, Record<string, any>> = {
-		run: { run_key: '1hyq', label: 'Run' },
-		session: { queue: '1hyq', label: 'Session' },
-		eval: { run_key: '1hyq', expr: 'ctx.loss < 0.5', label: 'Evaluate' },
-		harvest: { path: '', label: 'Harvest' },
+		run: { run_key: 'run-1', label: 'Run' },
+		session: { targets: 'run-1', label: 'Session' },
+		eval: { run_key: 'run-1', expr: 'ctx.loss < 0.5', label: 'Evaluate' },
+		state: { path: '', label: 'State merge' },
+		harvest: { path: '', label: 'State merge' },
 		condition: { expr: 'ctx.passed', label: 'Condition' },
 		merge: { label: 'Merge' },
 		note: { text: '', label: 'Note' }
@@ -267,6 +269,7 @@
 			run: '#00a6f4',
 			session: '#38bdf8',
 			eval: '#a78bfa',
+			state: '#34d399',
 			harvest: '#34d399',
 			condition: '#8ea3b8',
 			merge: '#55565c',

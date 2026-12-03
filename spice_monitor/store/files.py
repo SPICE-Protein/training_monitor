@@ -8,7 +8,7 @@ Every project gets one directory beside the database:
 
 Uploads, folder uploads and archives all land here, and a watched directory
 or an import can point at any path inside it. Paths travel through the API as
-POSIX-style relative paths (`runs/1hyq/tb`), so the browser never needs to
+POSIX-style relative paths (`runs/run-a/tb`), so the browser never needs to
 know where the data directory lives.
 
 Nothing here follows a symbolic link. A link can point outside the workspace,

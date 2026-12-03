@@ -45,14 +45,15 @@ from ...store import runs as runs_store
 from ...store.db import connect
 from ...store.models import GraphNodeRun, GraphRun, Project
 from .. import placement
+from ..drivers import driver_for
 from ..executor import JobRunner, load_flows
 from ..flow.expr import evaluate_bool
-from ..state_store import (KaggleStateStore, LocalStateStore, find_session_root,
-                           merge_harvest)
+from ..state_store import for_session
+from ...profiles import registry as profiles
 from .nodes import DEFAULT_PORT, validate
 
 TERMINAL_NODE = {"succeeded", "failed", "skipped", "canceled"}
-SAVE_CTX_FIELDS = {"nodes", "metrics", "harvest"}
+SAVE_CTX_FIELDS = {"nodes", "metrics", "state", "harvest"}
 
 
 class GraphError(ValueError):
@@ -275,8 +276,10 @@ class GraphRunner:
         self.ctx.setdefault("nodes", {})[node_id] = output
         if output.get("metrics"):
             self.ctx.setdefault("metrics", {}).update(output["metrics"])
-        if output.get("harvest"):
-            self.ctx["harvest"] = output["harvest"]
+        if output.get("state"):
+            self.ctx["state"] = output["state"]
+            # Graphs saved before the neutral name read ctx.harvest.
+            self.ctx["harvest"] = output["state"]
         await self._save_ctx(self.ctx)
 
     async def _run_node(self, node: dict, output: dict) -> tuple[dict, str]:
@@ -292,8 +295,8 @@ class GraphRunner:
             return await self._node_session(node, data, previous), DEFAULT_PORT
         if node_type == "eval":
             return await self._node_eval(data), DEFAULT_PORT
-        if node_type == "harvest":
-            return await self._node_harvest(data), DEFAULT_PORT
+        if node_type in ("state", "harvest"):
+            return await self._node_state(data), DEFAULT_PORT
         if node_type == "condition":
             truth = bool(evaluate_bool(str(data.get("expr") or ""), self.ctx))
             return {"port": "true" if truth else "false"}, \
@@ -329,13 +332,15 @@ class GraphRunner:
             raise GraphError(
                 f"job {job_id} is {state} but no task is attached; "
                 "refusing to start a second session")
-        queue = [part.strip() for part in str(data.get("queue") or "").split(",")
-                 if part.strip()]
+        raw = data.get("targets") or data.get("queue") or ""
+        queue = [part.strip() for part in str(raw).split(",") if part.strip()]
         if not queue:
             raise GraphError("session node needs at least one run key")
-        spec: dict = {"queue": queue}
-        for source, cast in (("max_episodes", int), ("max_hours", float),
-                             ("fresh_state", bool)):
+        spec: dict = {"targets": queue}
+        budget = data.get("max_steps", data.get("max_episodes"))
+        if budget not in (None, ""):
+            spec["max_steps"] = int(budget)
+        for source, cast in (("max_hours", float), ("fresh_state", bool)):
             value = data.get(source)
             if value not in (None, ""):
                 spec[source] = cast(value)
@@ -349,8 +354,6 @@ class GraphRunner:
         await self._set_node(node["id"], job_id=job_id,
                              output={"job_id": job_id, "state": "queued"})
         config = dict(self.project["config"])
-        build = (config.get("source") or {}).get("build_dir") or ""
-        state_dir = os.path.join(build, "state") if build else ""
         exec_cfg = config.get("exec") or {}
         declared = bool(config.get("placements"))
         chosen = placement.resolve(
@@ -364,23 +367,26 @@ class GraphRunner:
             config["adapter"] = chosen["adapter"]
             config["exec"] = exec_cfg
         adapter = registry.build(config.get("adapter", "none"), exec_cfg)
-        if adapter.name == "kaggle":
-            store = KaggleStateStore(
-                adapter, state_dir,
-                os.path.join(build, "state_pkg") if build else "")
-        else:
-            store = LocalStateStore(state_dir)
+        kind = self.project.get("kind") or ""
+        driver_cls = driver_for(profiles.get(kind).driver)
+        probe = driver_cls(self.db_path, self.project["id"], config, spec,
+                           adapter=adapter)
+        build = (config.get("source") or {}).get("build_dir") or ""
+        store = for_session(
+            adapter, probe.state_dir(),
+            os.path.join(build, "state_pkg") if build else "")
         async with connect(self.db_path) as conn:
             flows = await load_flows(conn, self.project["id"])
         runner = JobRunner(self.db_path, self.project["id"], job_id, adapter,
                            store, config, flows, logger=self.log,
                            project_label=self.project.get("slug")
-                           or self.project["id"])
+                           or self.project["id"], profile=kind)
         await runner.run()
         state = await self._job_state(job_id)
         if state != "done":
             raise GraphError(f"job {job_id} ended as {state}")
-        return {"job_id": job_id, "state": state, "queue": queue}
+        return {"job_id": job_id, "state": state, "targets": queue,
+                "queue": queue}
 
     async def _job_state(self, job_id: str) -> str:
         async with connect(self.db_path) as conn:
@@ -402,18 +408,19 @@ class GraphRunner:
             output["passed"] = bool(evaluate_bool(expression, scope))
         return output
 
-    async def _node_harvest(self, data: dict) -> dict:
+    async def _node_state(self, data: dict) -> dict:
         path = str(data.get("path") or "").strip()
         if not path:
-            raise GraphError("harvest node needs a path")
-        build = (self.project["config"].get("source") or {}).get("build_dir") or ""
-        if not build:
-            raise GraphError(
-                "project has no build_dir, so there is no state to merge into")
-        state_dir = os.path.join(build, "state")
-        root = await asyncio.to_thread(find_session_root, path) or path
-        if not await asyncio.to_thread(os.path.isdir, root):
-            raise GraphError(f"harvest path {path} does not exist")
-        merged = await asyncio.to_thread(merge_harvest, root, state_dir)
-        return {"harvest": merged, "merged": merged.get("merged", False),
+            raise GraphError("state node needs a path")
+        kind = self.project.get("kind") or ""
+        config = self.project.get("config") or {}
+        driver_cls = driver_for(profiles.get(kind).driver)
+        driver = driver_cls(self.db_path, self.project["id"], config, {})
+        try:
+            merged = await asyncio.to_thread(driver.merge_path, path)
+        except FileNotFoundError as exc:
+            raise GraphError(f"state path {path} does not exist") from exc
+        return {"state": merged, "harvest": merged,
+                "merged": merged.get("merged", False),
+                "next_step": merged.get("next_step", 0),
                 "next_episode": merged.get("next_episode", 0)}

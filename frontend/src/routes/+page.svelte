@@ -9,7 +9,7 @@
 	import Select from '#lib/components/ui/select.svelte';
 	import Textarea from '#lib/components/ui/textarea.svelte';
 	import { session } from '#lib/session.svelte';
-	import type { AdapterSchema, DashboardPreset, Org, Project } from '#lib/types';
+	import type { AdapterSchema, Org, Profile, Project, SourceSchema } from '#lib/types';
 	import { ago } from '#lib/format';
 	import { ArrowRight, FolderPlus, KeyRound, Plus } from 'lucide-svelte';
 
@@ -32,16 +32,15 @@
 	let description = $state('');
 	let kind = $state('generic');
 	let sourceType = $state('csv-dir');
-	let buildDir = $state('');
-	let dataDir = $state('');
-	let eventDir = $state('');
+	let sourceValues = $state<Record<string, string>>({});
 	let gitUrl = $state('');
 	let gitBranch = $state('');
 	let gitFolder = $state('');
 	let adapter = $state('none');
 	let execValues = $state<Record<string, string>>({});
 	let adapters = $state<AdapterSchema[]>([]);
-	let presets = $state<DashboardPreset[]>([]);
+	let profiles = $state<Profile[]>([]);
+	let sourceSchemas = $state<SourceSchema[]>([]);
 	let memberEmail = $state('');
 	let memberRole = $state('member');
 	let newOrg = $state('');
@@ -52,14 +51,19 @@
 		adapters.find((item) => item.name === adapter)?.fields ?? []
 	);
 	const adapterInfo = $derived(adapters.find((item) => item.name === adapter));
-	const preset = $derived(presets.find((item) => item.kind === kind));
+	const profile = $derived(profiles.find((item) => item.key === kind));
+	const sourceInfo = $derived(sourceSchemas.find((item) => item.type === sourceType));
+	const sourceFields = $derived(sourceInfo?.fields ?? []);
 
 	const canNext = $derived(
 		step === 1
 			? !!orgId && !!name && !!slug
 			: step === 2
-				? !!gitUrl.trim() || (sourceType === 'spice-state' && !!buildDir) || (sourceType === 'csv-dir' && !!dataDir) ||
-					(sourceType === 'event-dir' && !!eventDir) || sourceType === 'ingest'
+				? !!gitUrl.trim() ||
+					sourceType === 'ingest' ||
+					sourceFields
+						.filter((field) => field.required)
+						.every((field) => (sourceValues[field.name] ?? '').trim())
 				: step === 3
 					? adapterFields
 							.filter((field) => field.required)
@@ -69,15 +73,33 @@
 
 	async function loadCatalog() {
 		try {
-			const [a, p] = await Promise.all([
+			const [a, p, s] = await Promise.all([
 				api.get<{ adapters: AdapterSchema[] }>('/api/v1/exec/adapters'),
-				api.get<{ presets: DashboardPreset[] }>('/api/v1/panels/presets')
+				api.get<{ profiles: Profile[] }>('/api/v1/profiles'),
+				api.get<{ sources: SourceSchema[] }>('/api/v1/sources')
 			]);
 			adapters = a.adapters;
-			presets = p.presets;
+			profiles = p.profiles;
+			sourceSchemas = s.sources;
 		} catch (err) {
 			error = apiErrorMessage(err);
 		}
+	}
+
+	function chooseKind(key: string) {
+		kind = key;
+		const next = profiles.find((item) => item.key === key);
+		chooseSource(next?.source_types[0] ?? 'csv-dir');
+	}
+
+	function chooseSource(type: string) {
+		sourceType = type;
+		const schema = sourceSchemas.find((item) => item.type === type);
+		sourceValues = Object.fromEntries(
+			(schema?.fields ?? [])
+				.filter((field) => field.default !== undefined)
+				.map((field) => [field.name, String(field.default)])
+		);
 	}
 
 	function chooseAdapter(name: string) {
@@ -163,11 +185,9 @@
 		name = '';
 		slug = '';
 		description = '';
-		kind = 'generic';
-		sourceType = 'csv-dir';
-		buildDir = '';
-		dataDir = '';
-		eventDir = '';
+		kind = profiles[0]?.key ?? 'generic';
+		chooseSource(profiles.find((item) => item.key === kind)?.source_types[0] ?? 'csv-dir');
+		sourceValues = {};
 		gitUrl = '';
 		gitBranch = '';
 		gitFolder = '';
@@ -195,9 +215,12 @@
 			source: { type: sourceType },
 			adapter
 		};
-		if (sourceType === 'spice-state' && buildDir) config.source.build_dir = buildDir;
-		if (sourceType === 'csv-dir' && dataDir) config.source.dir = dataDir;
-		if (sourceType === 'event-dir' && eventDir) config.source.dir = eventDir;
+		for (const field of sourceFields) {
+			const raw = (sourceValues[field.name] ?? '').trim();
+			if (!raw) continue;
+			config.source[field.name] =
+				field.type === 'number' ? Number(raw) : field.type === 'bool' ? raw === 'true' : raw;
+		}
 		if (adapter !== 'none') {
 			const exec: Record<string, string | number> = {};
 			for (const field of adapterFields) {
@@ -256,7 +279,7 @@
 		<div>
 			<h1 class="text-2xl font-semibold tracking-tight">Projects</h1>
 			<p class="mt-1 text-sm text-muted-foreground">
-				One project per training lineage. Metrics, flows and members are scoped to it.
+				One project per training effort. Metrics, flows and members are scoped to it.
 			</p>
 		</div>
 		<Button onclick={openWizard}><Plus size={15} /> New project</Button>
@@ -316,7 +339,7 @@
 						</p>
 						<div class="mt-3 flex flex-wrap items-center gap-1.5">
 							{#if project.kind !== 'generic'}
-								<Badge tone="info">{project.kind}</Badge>
+								<Badge tone="info">{profiles.find((item) => item.key === project.kind)?.label ?? project.kind}</Badge>
 							{/if}
 							{#if project.config?.adapter && project.config.adapter !== 'none'}
 								<Badge>{project.config.adapter}</Badge>
@@ -374,32 +397,32 @@
 			<div class="grid gap-3 sm:grid-cols-2">
 				<div>
 					<Label for="pname">Name</Label>
-					<Input id="pname" bind:value={name} placeholder="Posttrain lineage v3"
+					<Input id="pname" bind:value={name} placeholder={profile?.placeholders?.project_name ?? 'Experiments'}
 						onkeydown={() => { if (!slug) slug = slugify(name); }} />
 				</div>
 				<div>
 					<Label for="pslug">Slug</Label>
-					<Input id="pslug" bind:value={slug} placeholder="posttrain-v3" />
+					<Input id="pslug" bind:value={slug} placeholder={profile?.placeholders?.project_slug ?? 'experiments'} />
 				</div>
 			</div>
 			<div>
 				<Label for="pdesc">Description</Label>
-				<Textarea id="pdesc" bind:value={description} rows={3} placeholder="What this lineage trains, and why." />
+				<Textarea id="pdesc" bind:value={description} rows={3} placeholder="What this project trains, and why." />
 			</div>
 			<div>
-				<Label for="pkind">Dashboard preset</Label>
+				<Label for="pkind">Project profile</Label>
 				<Select
 					id="pkind"
 					value={kind}
-					onchange={(e) => (kind = (e.currentTarget as HTMLSelectElement).value)}
+					onchange={(e) => chooseKind((e.currentTarget as HTMLSelectElement).value)}
 				>
-					{#each presets as item (item.kind)}
-						<option value={item.kind}>{item.label}</option>
+					{#each profiles as item (item.key)}
+						<option value={item.key}>{item.label}</option>
 					{/each}
-					{#if !presets.length}<option value="generic">Generic metrics</option>{/if}
+					{#if !profiles.length}<option value="generic">Generic</option>{/if}
 				</Select>
 				<p class="mt-1.5 text-[11px] text-muted-foreground">
-					{preset?.description ?? 'Only picks the starting dashboard; every panel still reads whatever the run publishes.'}
+					{profile?.description ?? 'Picks the source, session driver and dashboard a project starts with.'}
 				</p>
 			</div>
 		</div>
@@ -407,40 +430,52 @@
 		<div class="space-y-4">
 			<div>
 				<Label for="src">Where do metrics come from?</Label>
-				<Select id="src" bind:value={sourceType}>
-					<option value="csv-dir">Local directory of runs (recommended)</option>
-					<option value="event-dir">TensorBoard event logdir</option>
-					<option value="spice-state">SPICE post-train state directory</option>
+				<Select
+					id="src"
+					value={sourceType}
+					onchange={(e) => chooseSource((e.currentTarget as HTMLSelectElement).value)}
+				>
+					{#each sourceSchemas.filter((item) => !profile || profile.source_types.includes(item.type)) as item (item.type)}
+						<option value={item.type}>{item.label}</option>
+					{/each}
 					<option value="ingest">Push only (API token + URL)</option>
 				</Select>
 				<p class="mt-1.5 text-[11px] leading-relaxed text-muted-foreground">
-					{sourceType === 'csv-dir'
-						? 'Each subfolder is a run with a metrics.csv: a step column, one column per metric. Other CSVs become tables. Any trainer can write this.'
-						: sourceType === 'event-dir'
-							? 'Point at the logdir your trainer already writes. Each folder holding events.out.tfevents.* is one run, read incrementally with no SDK and no TensorFlow install.'
-							: sourceType === 'spice-state'
-								? 'The server watches build_dir/state/runs/posttrain/* for metrics, coverage and candidate CSVs. Training code does not change.'
-								: 'A kernel posts metrics with a project token. Use the spice_track.py client or plain HTTP.'}
+					{sourceInfo?.description ?? 'A trainer or kernel posts metrics with a project token, through the client or plain HTTP.'}
 				</p>
 			</div>
-			{#if sourceType === 'csv-dir'}
+			{#each sourceFields as field (field.name)}
 				<div>
-					<Label for="datadir">Runs directory</Label>
-					<Input id="datadir" bind:value={dataDir} placeholder="/data/experiments" />
-					<p class="mt-1.5 text-[11px] text-muted-foreground">One subfolder per run, each with <code>metrics.csv</code>. The file may be written while the server runs; only new lines are read.</p>
+					<Label for={`src-${field.name}`}>
+						{field.label}{field.required ? '' : ' (optional)'}
+					</Label>
+					{#if field.type === 'bool'}
+						<Select
+							id={`src-${field.name}`}
+							value={sourceValues[field.name] ?? 'true'}
+							onchange={(e) => (sourceValues[field.name] = (e.currentTarget as HTMLSelectElement).value)}
+						>
+							<option value="true">yes</option>
+							<option value="false">no</option>
+						</Select>
+					{:else}
+						<Input
+							id={`src-${field.name}`}
+							type={field.type === 'number' ? 'number' : 'text'}
+							placeholder={field.placeholder ?? ''}
+							value={sourceValues[field.name] ?? ''}
+							oninput={(e) => (sourceValues[field.name] = (e.currentTarget as HTMLInputElement).value)}
+						/>
+					{/if}
+					{#if field.help}
+						<p class="mt-1.5 text-[11px] text-muted-foreground">{field.help}</p>
+					{/if}
 				</div>
-			{:else if sourceType === 'event-dir'}
-				<div>
-					<Label for="eventdir">TensorBoard logdir</Label>
-					<Input id="eventdir" bind:value={eventDir} placeholder="/data/tensorboard" />
-					<p class="mt-1.5 text-[11px] text-muted-foreground">A run is the nearest folder containing <code>events.out.tfevents.*</code>. <code>rank0</code>/<code>rank1</code> subfolders fold into their parent. Scalars and hparams are read; a half-written record waits for the next scan.</p>
-				</div>
-			{:else if sourceType === 'spice-state'}
-				<div>
-					<Label for="build">Build directory</Label>
-					<Input id="build" bind:value={buildDir} placeholder="/root/spice_posttrain/build/kaggle_posttrain" />
-					<p class="mt-1.5 text-[11px] text-muted-foreground">The folder that contains <code>state/</code> and <code>supervisor.log</code>.</p>
-				</div>
+			{/each}
+			{#if sourceType === 'ingest'}
+				<p class="text-[11px] text-muted-foreground">
+					A trainer posts with a project token: use the <code>spice_track</code> client or the HTTP ingest routes.
+				</p>
 			{/if}
 			<div class="border-t border-border pt-4">
 				<Label for="giturl">Seed the workspace from Git (optional)</Label>
@@ -509,8 +544,11 @@
 	{:else}
 		<div class="space-y-4">
 			<div class="rounded-md border border-border bg-muted/40 p-3 text-[11px] leading-relaxed text-muted-foreground">
-				Two flows are created with the project: <span class="text-foreground">harvest.done</span> (continue until max episodes, then next protein) and
-				<span class="text-foreground">session.failed</span> (retry up to three times, then stop). Both open in the visual editor.
+				These flows are created with the project:
+				{#each profile?.default_flows ?? ['failed', 'session'] as name, i (name)}
+					<span class="text-foreground">{name}</span>{i < (profile?.default_flows?.length ?? 2) - 1 ? ', ' : ''}
+				{/each}.
+				`session` continues until the step budget and then moves to the next target; `failed` retries a crashed session up to three times, then stops. Both open in the visual editor.
 			</div>
 			<div class="grid gap-3 sm:grid-cols-[1fr_auto]">
 				<div>

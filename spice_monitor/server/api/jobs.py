@@ -7,9 +7,11 @@ import asyncio
 import os
 
 from ...exec import placement
+from ...exec.drivers import driver_for
 from ...exec.executor import JobRunner, load_flows
 from ...exec.graph.runtime import GraphRunner
-from ...exec.state_store import KaggleStateStore, LocalStateStore
+from ...exec.state_store import for_session
+from ...profiles import registry as profiles
 from ...store import jobs as jobs_store
 
 
@@ -73,17 +75,18 @@ async def _start_runner(app, conn, project: dict, job_id: str) -> None:
         await jobs_store.save_spec(conn, job_id, spec)
         await conn.commit()
     adapter = registry.build(config.get("adapter", "none"), exec_cfg)
+    driver_cls = driver_for(profiles.get(project.get("kind")).driver)
+    probe = driver_cls(app.state.db_path, project["id"], config, spec,
+                       adapter=adapter)
+    state_dir = probe.state_dir()
     build = (config.get("source") or {}).get("build_dir") or ""
-    state_dir = os.path.join(build, "state") if build else ""
-    if adapter.name == "kaggle":
-        store = KaggleStateStore(
-            adapter, state_dir,
-            os.path.join(build, "state_pkg") if build else "")
-    else:
-        store = LocalStateStore(state_dir)
+    store = for_session(
+        adapter, state_dir,
+        os.path.join(build, "state_pkg") if build else "")
     flows = await load_flows(conn, project["id"])
     runner = JobRunner(app.state.db_path, project["id"], job_id, adapter,
                        store, config, flows,
                        poll_s=int(app.state.poll_seconds),
-                       project_label=project["slug"])
+                       project_label=project["slug"],
+                       profile=project.get("kind") or "")
     _track_task(app, job_id, runner)

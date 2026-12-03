@@ -23,10 +23,15 @@ class AdapterError(RuntimeError):
 class JobSpec:
     """What to run. `extra` carries platform settings from the project config."""
     run_key: str = ""
-    max_episodes: int = 40
+    max_steps: int = 40
     max_hours: float = 10.5
     extra: dict = field(default_factory=dict)
     env: dict | None = None
+
+    @property
+    def max_episodes(self) -> int:
+        """The SPICE-era name for `max_steps`."""
+        return self.max_steps
 
 
 @runtime_checkable
