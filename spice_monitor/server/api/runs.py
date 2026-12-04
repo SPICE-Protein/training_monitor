@@ -11,6 +11,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from ...auth import rbac
 from ...sources import source_for
 from .. import table_views
+from ..uploads import body_to_blob
 from ...store import audit as audit_store, blobs, health as health_store, media, metrics, runs as runs_store, sweeps as sweeps_store, users as users_store
 from ...store.db import row as as_row, rows as as_rows, select_rows
 from ...store.models import Annotation, Run, RunTable
@@ -36,9 +37,12 @@ async def upsert_run(pid: str, body: RunIn,
     # metrics already creates the row, so refusing here would only lose the
     # config the client sends along with it.
     await _project(conn, who, pid, "write" if who.may("write") else "ingest")
-    run_id = await runs_store.upsert(conn, pid, body.key,
-                                     name=body.name or body.key,
-                                     config=body.config, state=body.state)
+    fields = {"name": body.name or body.key, "state": body.state}
+    if body.config is not None:
+        fields["config"] = body.config
+    if body.tags is not None:
+        fields["tags"] = body.tags
+    run_id = await runs_store.upsert(conn, pid, body.key, **fields)
     await conn.commit()
     return {"id": run_id, "key": body.key}
 
@@ -61,7 +65,8 @@ async def ingest_metrics(pid: str, body: IngestIn,
             attempt = counts.get((p.key, p.step), 0)
             counts[(p.key, p.step)] = attempt + 1
         points.append((p.key, p.step, attempt, p.value, p.wall or now))
-    await metrics.log_points(conn, run_id, points)
+    await metrics.log_points(conn, run_id, points,
+                             ids=[p.id for p in body.points])
     await runs_store.touch(conn, run_id)
     await conn.commit()
 
@@ -162,22 +167,16 @@ async def ingest_media(pid: str, request: Request, run: str, key: str = "figure"
     a broken `<img>`.
     """
     await _project(conn, who, pid, "ingest")
-    data = await request.body()
-    if not data:
-        raise HTTPException(400, "empty body")
-    if len(data) > MEDIA_MAX_BYTES:
-        raise HTTPException(413, f"media is limited to {MEDIA_MAX_BYTES} bytes")
+    sha, size = await body_to_blob(request, request.app.state.db_path,
+                                   MEDIA_MAX_BYTES)
     mime = (request.headers.get("content-type") or "application/octet-stream")
     mime = mime.split(";")[0].strip().lower() or "application/octet-stream"
     run_id = await runs_store.upsert(conn, pid, run, name=run.upper())
-    root = blobs.root_for(request.app.state.db_path)
-    sha = await asyncio.to_thread(blobs.put, root, data)
-    media_id = await media.log(conn, run_id, key, float(step), mime, sha,
-                               len(data))
+    media_id = await media.log(conn, run_id, key, float(step), mime, sha, size)
     await runs_store.touch(conn, run_id)
     await conn.commit()
     return {"id": media_id, "key": key, "step": float(step), "sha256": sha,
-            "size": len(data), "mime": mime}
+            "size": size, "mime": mime}
 
 
 @router.post("/runs/{run_id}/metrics", status_code=204)
@@ -197,7 +196,8 @@ async def run_metrics(run_id: str, body: MetricsIn,
             attempt = counts.get((p.key, p.step), 0)
             counts[(p.key, p.step)] = attempt + 1
         points.append((p.key, p.step, attempt, p.value, p.wall or now))
-    await metrics.log_points(conn, run_id, points)
+    await metrics.log_points(conn, run_id, points,
+                             ids=[p.id for p in body.points])
     await runs_store.touch(conn, run_id)
     await conn.commit()
 

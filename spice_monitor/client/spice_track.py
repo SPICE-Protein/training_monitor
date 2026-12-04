@@ -2,12 +2,16 @@
 
 """Zero-dependency tracker for training jobs.
 
+Generated from `training_monitor_client` 0.2.0 by `tools/bundle.py` in
+that repository; edit the package, not this file.
+
 Drop this one file next to a training script (or into a Kaggle kernel) and
 call:
 
     import spice_track
     run = spice_track.init(server="https://monitor.example", token="spice_...",
-                           project="<project id>", run="run-a", config={"lr": 3e-4})
+                           project="<project id>", run="run-a",
+                           config={"lr": 3e-4})
     run.log(step=1, loss=0.81, accuracy=0.7)
     run.log_artifact("encoder", "checkpoints/ep12.pt", kind="model")
     run.finish()
@@ -16,35 +20,107 @@ Points are spooled to a local file and posted from a background thread. If
 the server is unreachable nothing blocks and nothing is lost: the spool is
 retried on the next flush, and `sync()` forces one.
 """
+
 from __future__ import annotations
 
-import atexit
-import hashlib
-import json
+__version__ = "0.2.0"
+USER_AGENT = f"spice-track/{__version__}"
+
+
+
+# ---------------------------------------------------------------- wire
+
+import math
+import secrets
+import time
+
+# Statuses worth repeating. A 409 or a 422 means the body is wrong and a
+# retry would send the same wrong body; repeating it only delays the next
+# real attempt.
+RETRY_STATUSES = frozenset({408, 425, 429, 500, 502, 503, 504})
+
+def number(value):
+    """A float a JSON body can carry, or None.
+
+    `NaN` and `inf` are not JSON. A metric that produced one is dropped
+    rather than sent as a value the server cannot store.
+    """
+    try:
+        out = float(value)
+    except (TypeError, ValueError):
+        return None
+    return out if math.isfinite(out) else None
+
+def points(step, values: dict, wall: float | None = None) -> list[dict]:
+    """One metric point per finite value, all at the same step.
+
+    Each point carries an id that is stable for the life of the record, so a
+    batch the writer retries after a lost response is stored once: the server
+    skips ids it already has instead of writing a second attempt at the step.
+    """
+    when = time.time() if wall is None else float(wall)
+    batch = secrets.token_hex(8)
+    out = []
+    for index, (key, value) in enumerate(values.items()):
+        v = number(value)
+        if v is None:
+            continue
+        out.append({"id": f"{batch}-{index}", "key": str(key),
+                    "step": float(step), "value": v, "wall": when})
+    return out
+
+def metrics_body(run: str, batch: list[dict]) -> dict:
+    return {"run": run, "points": batch}
+
+def heartbeat_body(run: str, data: dict, state: str | None = None) -> dict:
+    body = {"run": run, "data": data}
+    if state:
+        body["state"] = state
+    return body
+
+def run_body(key: str, name: str, config: dict | None = None,
+             state: str = "running", tags: list[str] | None = None) -> dict:
+    """The registration body; absent fields are left for the server to keep.
+
+    `config=None` and `tags=None` are omitted, not sent as empty values: a
+    client that registers a run before it knows its hyperparameters must not
+    erase what an earlier session or the harvest recorded.
+    """
+    body = {"key": key, "name": name, "state": state}
+    if config is not None:
+        body["config"] = config
+    if tags is not None:
+        body["tags"] = tags
+    return body
+
+def classify(status: int) -> str:
+    """`ok`, `retry` or `drop` for an HTTP status (0 means no response)."""
+    if status == 0 or 200 <= status < 300:
+        return "ok" if status else "retry"
+    return "retry" if status in RETRY_STATUSES else "drop"
+
+def retry_after(headers) -> float | None:
+    """Seconds from a `Retry-After` header, capped so a bad value cannot stall."""
+    raw = None
+    try:
+        raw = headers.get("retry-after")
+    except AttributeError:
+        return None
+    if not raw:
+        return None
+    try:
+        return max(0.0, min(float(raw), 60.0))
+    except (TypeError, ValueError):
+        return None
+
+
+# ---------------------------------------------------------------- media
+
 import mimetypes
 import os
-import platform
-import re
-import shlex
-import socket
-import subprocess
-import sys
-import threading
-import time
-import urllib.error
-import urllib.parse
-import urllib.request
 
-__all__ = ["init", "Run", "sync_all", "collect_provenance"]
-
-# Cloudflare's bot rules reject urllib's default user agent with 403,
-# which is exactly what a monitor behind a tunnel sees.
-USER_AGENT = "spice-track/1.0"
-
-# The dashboard routes a logged 3D asset to a renderer by media type, not by
-# the media key, so a project that outputs meshes and one that outputs
-# molecules can share the same panel type. Molecule formats are chemical/*,
-# anything the mesh viewer understands is model/*.
+# Molecule files are chemical/*, meshes are model/*; the run page picks a
+# viewer from the type, not from the media key.
 MIME_BY_SUFFIX = {
     ".pdb": "chemical/x-pdb",
     ".ent": "chemical/x-pdb",
@@ -57,21 +133,214 @@ MIME_BY_SUFFIX = {
     ".ply": "application/ply",
 }
 
-
 def mime_for(path: str) -> str:
-    """Best media type for a path, without trusting the OS mime table.
-
-    macOS and Linux disagree on .pdb and know nothing about .glb, so the
-    formats the viewers handle are spelled out here.
-    """
     suffix = os.path.splitext(path)[1].lower()
     return MIME_BY_SUFFIX.get(
         suffix, mimetypes.guess_type(path)[0] or "application/octet-stream")
 
 
+# ---------------------------------------------------------------- spool
+
+import json
+import os
+
+class Spool:
+    def __init__(self, path: str, limit_bytes: int):
+        self.path = path
+        self.limit_bytes = max(1, int(limit_bytes))
+        self._dir = os.path.dirname(path) or "."
+        # Made once here, not on every append: `log` runs at every step.
+        try:
+            os.makedirs(self._dir, exist_ok=True)
+        except OSError:
+            pass
+
+    # ------------------------------------------------------------------ io
+    def load(self) -> list[dict]:
+        """Every readable record, in the order it was written.
+
+        A half-written last line is what a killed process leaves behind;
+        skipping it is the only sane answer, since the alternative is a run
+        that refuses to upload anything after one bad byte.
+        """
+        records: list[dict] = []
+        try:
+            with open(self.path, encoding="utf-8") as f:
+                for line in f:
+                    line = line.strip()
+                    if not line:
+                        continue
+                    try:
+                        record = json.loads(line)
+                    except ValueError:
+                        continue
+                    if isinstance(record, dict):
+                        records.append(record)
+        except OSError:
+            return []
+        return records
+
+    def append(self, records: list[dict]) -> None:
+        if not records:
+            return
+        try:
+            with open(self.path, "a", encoding="utf-8") as f:
+                for record in records:
+                    f.write(json.dumps(record, separators=(",", ":")) + "\n")
+        except OSError:
+            # A read-only cache directory costs the replay, not the run.
+            pass
+
+    def save(self, records: list[dict]) -> None:
+        """Replace the file with exactly `records`, atomically."""
+        try:
+            temp = self.path + ".tmp"
+            with open(temp, "w", encoding="utf-8") as f:
+                for record in records:
+                    f.write(json.dumps(record, separators=(",", ":")) + "\n")
+            os.replace(temp, self.path)
+        except OSError:
+            pass
+
+    def clear(self) -> None:
+        try:
+            os.remove(self.path)
+        except OSError:
+            pass
+
+    # -------------------------------------------------------------- budget
+    def trim(self, records: list[dict]) -> list[dict]:
+        """Drop the oldest records until the rest fit the byte budget.
+
+        The newest points are the ones a dashboard can still use; replaying
+        an hour-old step after a fresh one would only put the chart
+        backwards. When the file is over budget the write is skipped in
+        `append`, so this is the second line of defence.
+        """
+        total = 0
+        kept: list[dict] = []
+        for record in reversed(records):
+            size = len(json.dumps(record, separators=(",", ":"))) + 1
+            if total + size > self.limit_bytes:
+                break
+            total += size
+            kept.append(record)
+        kept.reverse()
+        return kept
+
+
+# ---------------------------------------------------------------- settings
+
+import os
+import secrets
+import time
+from dataclasses import dataclass, field
+
+MODES = ("online", "offline", "disabled")
+DEFAULT_SERVER = "http://127.0.0.1:8080"
+DEFAULT_FLUSH_SECONDS = 5.0
+DEFAULT_TIMEOUT = 10.0
+DEFAULT_RETRIES = 4
+DEFAULT_SPOOL_BYTES = 100 * 1024 * 1024
+
+class ConfigError(ValueError):
+    """A required setting is missing or contradictory."""
+
+def _cache_root() -> str:
+    cache = os.environ.get("XDG_CACHE_HOME") or os.path.expanduser("~/.cache")
+    return os.path.join(cache, "spice-monitor")
+
+def _generated_run() -> str:
+    return time.strftime("%Y%m%d-%H%M%S") + "-" + secrets.token_hex(2)
+
+def _slug(value: str) -> str:
+    out = "".join(ch if ch.isalnum() or ch in "-_." else "_"
+                  for ch in str(value))
+    return out.strip("_") or "run"
+
+@dataclass(frozen=True)
+class Settings:
+    server: str
+    token: str
+    project: str
+    run: str
+    name: str = ""
+    config: dict = field(default_factory=dict)
+    tags: list[str] = field(default_factory=list)
+    mode: str = "online"
+    spool_dir: str = ""
+    flush_seconds: float = DEFAULT_FLUSH_SECONDS
+    timeout: float = DEFAULT_TIMEOUT
+    retries: int = DEFAULT_RETRIES
+    spool_bytes: int = DEFAULT_SPOOL_BYTES
+
+    @property
+    def display_name(self) -> str:
+        return self.name or self.run
+
+    @property
+    def online(self) -> bool:
+        return self.mode == "online"
+
+    @property
+    def disabled(self) -> bool:
+        return self.mode == "disabled"
+
+    @property
+    def spool_path(self) -> str:
+        stem = f"{_slug(self.project)}_{_slug(self.run)}"
+        return os.path.join(self.spool_dir, stem + ".jsonl")
+
+def resolve(*, server: str | None = None, token: str | None = None,
+            project: str | None = None, run: str | None = None,
+            name: str | None = None, config: dict | None = None,
+            tags: list[str] | None = None, mode: str | None = None,
+            spool_dir: str | None = None,
+            flush_seconds: float | None = None,
+            timeout: float | None = None,
+            retries: int | None = None,
+            spool_bytes: int | None = None) -> Settings:
+    """Merge arguments, environment variables and defaults."""
+    mode = (mode or os.environ.get("SPICE_MONITOR_MODE") or "online").lower()
+    if mode not in MODES:
+        raise ConfigError(f"mode must be one of {', '.join(MODES)}")
+    server = (server or os.environ.get("SPICE_MONITOR_URL")
+              or DEFAULT_SERVER).rstrip("/")
+    token = token if token is not None else os.environ.get(
+        "SPICE_MONITOR_TOKEN", "")
+    project = project or os.environ.get("SPICE_PROJECT", "")
+    if not project:
+        raise ConfigError("project is required (SPICE_PROJECT)")
+    run = run or os.environ.get("SPICE_RUN") or _generated_run()
+    if mode == "online" and not token:
+        raise ConfigError(
+            "token is required for online mode (SPICE_MONITOR_TOKEN)")
+    return Settings(
+        server=server, token=token, project=project, run=run,
+        name=name or run, config=dict(config or {}),
+        tags=[str(tag) for tag in (tags or [])], mode=mode,
+        spool_dir=spool_dir or os.environ.get("SPICE_MONITOR_SPOOL")
+        or _cache_root(),
+        flush_seconds=float(flush_seconds if flush_seconds is not None
+                            else DEFAULT_FLUSH_SECONDS),
+        timeout=float(timeout if timeout is not None else DEFAULT_TIMEOUT),
+        retries=int(retries if retries is not None else DEFAULT_RETRIES),
+        spool_bytes=int(spool_bytes if spool_bytes is not None
+                        else DEFAULT_SPOOL_BYTES))
+
+
+# ---------------------------------------------------------------- provenance
+
+import os
+import platform
+import re
+import shlex
+import socket
+import subprocess
+import sys
+
 _SECRET_FLAG = re.compile(
     r"(token|secret|password|passwd|api[-_]?key|access[-_]?key)", re.I)
-
 
 def command_line(argv: list[str] | None = None) -> str:
     """The launch command with secret-looking flag values redacted.
@@ -95,7 +364,6 @@ def command_line(argv: list[str] | None = None) -> str:
         else:
             out.append(shlex.quote(arg))
     return " ".join(out)[:2000]
-
 
 def _git_provenance(cwd: str) -> dict:
     """Commit, branch and dirty flag when the current directory is a repo."""
@@ -122,23 +390,16 @@ def _git_provenance(cwd: str) -> dict:
         found["git_root"] = root
     return found
 
-
 def collect_provenance(cwd: str | None = None) -> dict:
-    """What produced this run: repo state, host, packages and devices.
-
-    Captured at `init` so a run card can answer "which commit and which GPU
-    made this number". Every probe is best-effort; a training script without
-    git or CUDA still gets the host and interpreter fields.
-    """
-    cwd = cwd or os.getcwd()
+    """Every field a run card can show, with empty probes left out."""
     found = {
         "command": command_line(),
-        "cwd": cwd,
+        "cwd": cwd or os.getcwd(),
         "host": socket.gethostname(),
         "platform": platform.platform(),
         "python": platform.python_version(),
     }
-    found.update(_git_provenance(cwd))
+    found.update(_git_provenance(found["cwd"]))
     torch = sys.modules.get("torch")
     if torch is None:
         try:
@@ -171,280 +432,512 @@ def collect_provenance(cwd: str | None = None) -> dict:
             if value not in ("", None, [], {})}
 
 
-class Run:
-    def __init__(self, server: str, token: str, project: str, key: str,
-                 config: dict | None = None, spool_dir: str = ".spice_spool",
-                 flush_seconds: float = 5.0, capture_provenance: bool = True):
+# ---------------------------------------------------------------- _urllib_transport
+
+import json
+import os
+import random
+import time
+import urllib.error
+import urllib.parse
+import urllib.request
+
+class Reply:
+    """The outcome of one request after retries."""
+
+    __slots__ = ("status", "body", "headers")
+
+    def __init__(self, status: int = 0, body: bytes = b"", headers=None):
+        self.status = status
+        self.body = body
+        self.headers = headers or {}
+
+    @property
+    def ok(self) -> bool:
+        return 200 <= self.status < 300
+
+    def json(self) -> dict:
+        try:
+            return json.loads(self.body.decode("utf-8") or "{}")
+        except (ValueError, UnicodeDecodeError):
+            return {}
+
+class Backoff:
+    """Exponential delays with jitter; the same policy as the package."""
+
+    def __init__(self, base: float = 0.5, cap: float = 30.0):
+        self.base = base
+        self.cap = cap
+
+    def delay(self, attempt: int, hint: float | None = None) -> float:
+        if hint is not None:
+            return hint
+        wait = min(self.cap, self.base * (2 ** attempt))
+        return wait * random.uniform(0.75, 1.25)
+
+    @staticmethod
+    def again(verdict: str, attempt: int, retries: int) -> bool:
+        return verdict == "retry" and attempt < retries
+
+class SyncTransport:
+    """Blocking HTTP over urllib, with the package's retry policy."""
+
+    def __init__(self, server: str, token: str, *, timeout: float = 10.0,
+                 retries: int = 4, backoff: Backoff | None = None):
         self.server = server.rstrip("/")
-        self.token = token
-        self.project = project
-        self.key = key
-        self._config = dict(config or {})
-        if capture_provenance and "provenance" not in self._config:
+        self.timeout = timeout
+        self.retries = max(0, int(retries))
+        self.backoff = backoff or Backoff()
+        self._headers = {"Authorization": f"Bearer {token}",
+                         "User-Agent": USER_AGENT}
+
+    def post_json(self, path: str, body: dict) -> Reply:
+        return self._send("POST", path,
+                          data=json.dumps(body).encode("utf-8"),
+                          headers={"Content-Type": "application/json"})
+
+    def post_bytes(self, path: str, data: bytes, content_type: str,
+                   params: dict | None = None) -> Reply:
+        return self._send("POST", path, data=data, params=params,
+                          headers={"Content-Type": content_type})
+
+    def post_file(self, path: str, file_path: str, content_type: str,
+                  params: dict | None = None) -> Reply:
+        # http.client reads a file-like body in blocks, so a checkpoint is
+        # not copied into memory. The size is set from the file so the
+        # server can refuse an oversized upload before reading it.
+        try:
+            size = os.path.getsize(file_path)
+        except OSError:
+            return Reply()
+        return self._send(
+            "POST", path, opener=lambda: open(file_path, "rb"), params=params,
+            headers={"Content-Type": content_type,
+                     "Content-Length": str(size)})
+
+    def get_json(self, path: str, params: dict | None = None) -> Reply:
+        return self._send("GET", path, params=params)
+
+    def close(self) -> None:
+        pass
+
+    def _send(self, method: str, path: str, *, data: bytes | None = None,
+              opener=None, params: dict | None = None,
+              headers: dict | None = None) -> Reply:
+        url = self.server + path
+        if params:
+            url += ("&" if "?" in url else "?") + urllib.parse.urlencode(params)
+        merged = {**self._headers, **(headers or {})}
+        reply = Reply()
+        for attempt in range(self.retries + 1):
+            handle = None
             try:
-                self._config["provenance"] = collect_provenance()
-            except Exception:  # noqa: BLE001 - never break training start-up
-                pass
-        self.spool = os.path.join(spool_dir, f"{project}_{key}.jsonl")
-        os.makedirs(os.path.dirname(self.spool) or ".", exist_ok=True)
+                payload = data
+                if opener is not None:
+                    handle = opener()
+                    payload = handle
+                request = urllib.request.Request(url, data=payload,
+                                                 headers=merged, method=method)
+                with urllib.request.urlopen(request,
+                                            timeout=self.timeout) as response:
+                    reply = Reply(
+                        response.status, response.read(),
+                        {key.lower(): value
+                         for key, value in response.headers.items()})
+            except urllib.error.HTTPError as exc:
+                # urllib raises on 4xx/5xx; the body and headers still matter
+                # for Retry-After and the caller's error message.
+                reply = Reply(
+                    exc.code, exc.read() or b"",
+                    {key.lower(): value
+                     for key, value in (exc.headers or {}).items()})
+            except (urllib.error.URLError, OSError, ValueError):
+                reply = Reply()
+            finally:
+                if handle is not None:
+                    handle.close()
+            if not Backoff.again(classify(reply.status), attempt, self.retries):
+                return reply
+            time.sleep(self.backoff.delay(attempt,
+                                          retry_after(reply.headers)))
+        return reply
+
+
+# ---------------------------------------------------------------- writer
+
+import threading
+
+BATCH_POINTS = 500
+
+class Writer:
+    def __init__(self, sender, project: str, run: str, spool: Spool,
+                 flush_seconds: float = 5.0, batch: int = BATCH_POINTS):
+        self.sender = sender          # SyncTransport, or None when offline
+        self.run = run
+        self.spool = spool
+        self.batch = max(1, int(batch))
+        self.flush_seconds = max(0.2, float(flush_seconds))
+        self.path = f"/api/v1/projects/{project}/ingest/metrics"
         self._lock = threading.Lock()
+        self._flushing = threading.Lock()
         self._stop = threading.Event()
-        self._batch: list[dict] = []
-        self._thread = None
-        self._flush_seconds = flush_seconds
-        self._ensure_run()
-        self._start()
+        self._thread: threading.Thread | None = None
+        self.sent = 0
+        self.failed = 0
+
+        pending = spool.load()
+        kept = spool.trim(pending)
+        if len(kept) != len(pending):
+            spool.save(kept)
+        self._pending: list[dict] = kept
+        self._bytes = self._size(kept)
+
+    # ------------------------------------------------------------- control
+    def start(self) -> None:
+        if self._thread is not None:
+            return
+
+        def loop() -> None:
+            # The transport never raises on network errors, but a bug in the
+            # payload builder must not kill the only thread that uploads.
+            while not self._stop.wait(self.flush_seconds):
+                try:
+                    self.flush()
+                except Exception:  # noqa: BLE001 - the next tick retries
+                    pass
+            try:
+                self.flush()
+            except Exception:  # noqa: BLE001 - the spool keeps the points
+                pass
+
+        self._thread = threading.Thread(target=loop, daemon=True,
+                                        name=f"spice-monitor-{self.run}")
+        self._thread.start()
+
+    def stop(self) -> None:
+        self._stop.set()
+        if self._thread is not None:
+            self._thread.join(timeout=30)
+            self._thread = None
+
+    # ---------------------------------------------------------------- input
+    def submit(self, points: list[dict]) -> None:
+        if not points:
+            return
+        with self._lock:
+            self._pending.extend(points)
+            self.spool.append(points)
+            self._bytes += self._size(points)
+        if self._bytes > self.spool.limit_bytes:
+            self._compact()
+
+    @property
+    def pending(self) -> int:
+        with self._lock:
+            return len(self._pending)
+
+    # --------------------------------------------------------------- output
+    def flush(self) -> bool:
+        """Send what is queued. False if a batch failed and stayed queued."""
+        if self.sender is None:
+            return False
+        with self._flushing:
+            while True:
+                with self._lock:
+                    batch = self._pending[:self.batch]
+                if not batch:
+                    return True
+                reply = self.sender.post_json(
+                    self.path, metrics_body(self.run, batch))
+                if not reply.ok:
+                    self.failed += 1
+                    return False
+                with self._lock:
+                    del self._pending[:len(batch)]
+                    self._bytes = self._size(self._pending)
+                    self.spool.save(self._pending)
+                self.sent += len(batch)
+
+    # -------------------------------------------------------------- private
+    def _compact(self) -> None:
+        with self._lock:
+            kept = self.spool.trim(self._pending)
+            self._pending = kept
+            self._bytes = self._size(kept)
+            self.spool.save(kept)
+
+    @staticmethod
+    def _size(records: list[dict]) -> int:
+        # Rough is fine: the budget is 100 MiB and this only gates trimming.
+        return sum(len(str(record)) + 16 for record in records)
+
+
+# ---------------------------------------------------------------- run
+
+import atexit
+import hashlib
+import os
+import warnings
+
+class Run:
+    def __init__(self, settings: Settings, sender: SyncTransport | None = None):
+        self.settings = settings
+        self._closed = False
+        self._base = f"/api/v1/projects/{settings.project}"
+        self.transport = None if settings.disabled else (sender or (
+            SyncTransport(settings.server, settings.token,
+                          timeout=settings.timeout,
+                          retries=settings.retries)
+            if settings.online else None))
+        self._config = dict(settings.config)
+        self.writer: Writer | None = None
+        if not settings.disabled:
+            self.writer = Writer(
+                self.transport, settings.project, settings.run,
+                Spool(settings.spool_path, settings.spool_bytes),
+                settings.flush_seconds)
+        self._open()
+        if self.writer is not None:
+            self.writer.start()
+        atexit.register(self._at_exit)
+
+    # ---------------------------------------------------------------- write
+    def log(self, step: float, metrics: dict | None = None,
+            **values) -> None:
+        """Record metric values at one step. Never blocks, never raises.
+
+        `log(step=12, metrics={"loss": 0.3}, lr=3e-4)` and
+        `log(12, loss=0.3, lr=3e-4)` mean the same thing. Values that are
+        not finite numbers are dropped here rather than at the server.
+        """
+        if self._closed or self.writer is None:
+            return
+        payload = dict(metrics or {})
+        payload.update(values)
+        self.writer.submit(points(step, payload))
 
     def log_config(self, config: dict, merge: bool = True) -> bool:
-        """Send or merge run config after start-up.
+        """Send or merge hyperparameters after the run exists.
 
-        Framework callbacks learn hyperparameters at `fit` time, after
-        `init` already created the run, so they merge them here. The run
-        page reads the same `config` field either way.
+        Framework callbacks learn settings at `fit` time, after `init`
+        already created the row, so they merge them here.
         """
-        if not isinstance(config, dict):
+        if not isinstance(config, dict) or self.transport is None:
             return False
         updated = dict(self._config) if merge else {}
         updated.update(config)
-        ok = self._post(f"/api/v1/projects/{self.project}/runs",
-                        {"key": self.key, "name": self.key.upper(),
-                         "config": updated})
+        ok = self._post(self._base + "/runs", run_body(
+            self.settings.run, self.settings.display_name, updated,
+            tags=self.settings.tags or None))
         if ok:
             self._config = updated
         return ok
 
-    def log_image(self, key: str, path: str, step: float = 0) -> bool:
-        """Upload one file against this run. Best effort, not spooled.
+    def summary(self, **values) -> bool:
+        """Merge fields into the run summary the dashboard shows."""
+        if self.transport is None:
+            return False
+        return self._post(self._base + "/ingest/heartbeat",
+                          heartbeat_body(self.settings.run, values))
 
-        An image can be megabytes and the caller usually has it on disk
-        anyway, so a failed upload loses that image and nothing else. The
-        training loop never waits on more than one 10 second attempt.
+    def sync(self) -> bool:
+        """Flush queued metrics now. True if the queue emptied."""
+        if self.writer is None:
+            return False
+        return self.writer.flush()
+
+    @property
+    def pending(self) -> int:
+        """Points still waiting to be accepted by the server."""
+        return self.writer.pending if self.writer is not None else 0
+
+    def finish(self, state: str = "finished") -> bool:
+        """Send what is queued, record the final state, and stop.
+
+        The state goes in the heartbeat's own field, not in `data`, which is
+        what moves the run row out of `running`. Returns True when no points
+        are left for a later replay; `False` means they are on the spool and
+        the next run with the same key will send them.
         """
-        return self._upload(key, path, step, mime_for(path))
+        if not self._closed:
+            self.sync()
+            if self.transport is not None:
+                self._post(self._base + "/ingest/heartbeat",
+                           heartbeat_body(self.settings.run, {}, state))
+            self._closed = True
+            if self.writer is not None:
+                self.writer.stop()
+            if self.transport is not None:
+                self.transport.close()
+        return self.writer is None or self.writer.pending == 0
+
+    def __enter__(self) -> "Run":
+        return self
+
+    def __exit__(self, exc_type, exc, tb) -> None:
+        # A training step that raised ends the run as failed, which is what
+        # the operator needs to see on the run page.
+        self.finish("failed" if exc_type else "finished")
+
+    # ---------------------------------------------------------------- media
+    def log_image(self, key: str, path: str, step: float = 0) -> bool:
+        return self._upload(key, path, step)
 
     def log_structure(self, path: str, key: str = "structure",
                       step: float = 0) -> bool:
-        """Upload a PDB or mmCIF; the model panel renders it in Mol*."""
-        return self._upload(key, path, step, mime_for(path))
+        """Upload a PDB or mmCIF; the run page renders it in Mol*."""
+        return self._upload(key, path, step)
 
     def log_model(self, path: str, key: str = "model",
                   step: float = 0) -> bool:
-        """Upload a mesh (glTF/GLB, OBJ, STL, PLY) for the model panel.
+        """Upload a mesh (glTF/GLB, OBJ, STL, PLY) for the model panel."""
+        return self._upload(key, path, step)
 
-        Same panel type as log_structure. The media type decides which
-        viewer loads it, so a diffusion model output and a protein are
-        handled without switching panels.
+    # -------------------------------------------------------------- linkage
+    def log_artifact(self, name: str, path: str | None = None, *,
+                     uri: str = "", kind: str = "file",
+                     role: str = "output") -> bool:
+        """Register an input or output of this run in the project registry.
+
+        With `path` the bytes go to the server's blob store; with `uri` only
+        the pointer is recorded. An input registered before training and an
+        output after it fills in the lineage graph.
         """
-        return self._upload(key, path, step, mime_for(path))
+        if self.transport is None:
+            return False
+        query = {"name": name, "kind": kind, "run": self.settings.run,
+                 "role": role}
+        if path is None:
+            return self._post(self._base + "/artifacts",
+                              {**query, "uri": uri})
+        reply = self.transport.post_file(self._base + "/artifacts/upload",
+                                         path, mime_for(path), query)
+        return reply.ok
 
     def log_dataset(self, name: str, path: str, *, note: str = "",
                     description: str = "") -> bool:
         """Register a directory as a dataset version.
 
-        The manifest records every file's relative path, sha256 and size.
-        Registering the same contents twice returns the existing version, so
-        a retried job does not grow the version list. Hashing reads the files
-        once in 1 MiB chunks; nothing is uploaded.
+        The manifest records each file's relative path, sha256 and size.
+        Registering identical contents twice returns the existing version,
+        so a retried job does not grow the list. Nothing is uploaded.
         """
-        manifest = []
-        for root, dirs, files in os.walk(path):
-            dirs.sort()
-            for filename in sorted(files):
-                full = os.path.join(root, filename)
-                try:
-                    digest = hashlib.sha256()
-                    with open(full, "rb") as f:
-                        for chunk in iter(lambda: f.read(1 << 20), b""):
-                            digest.update(chunk)
-                    size = os.path.getsize(full)
-                except OSError:
-                    continue
-                relative = os.path.relpath(full, path).replace(os.sep, "/")
-                manifest.append({"path": relative, "sha256": digest.hexdigest(),
-                                 "size": size})
-                if len(manifest) >= 50000:
-                    break
-            if len(manifest) >= 50000:
-                break
+        if self.transport is None:
+            return False
+        manifest = _manifest(path)
         if not manifest:
             return False
-        made = self._send_json(
-            "POST", f"/api/v1/projects/{self.project}/datasets",
-            {"name": name, "description": description})
+        made = self._send_json(self._base + "/datasets",
+                               {"name": name, "description": description})
         if not made or not made.get("id"):
             return False
         out = self._send_json(
-            "POST", f"/api/v1/projects/{self.project}/datasets/{made['id']}/versions",
+            f"{self._base}/datasets/{made['id']}/versions",
             {"manifest": manifest, "note": note})
-        return bool(out)
+        return out is not None
 
-    def log_artifact(self, name: str, path: str | None = None, *,
-                     uri: str = "", kind: str = "file",
-                     role: str = "output") -> bool:
-        """Register a versioned input or output in the project registry.
-
-        A run that calls this with `role="input"` before training and
-        `role="output"` after fills in the lineage graph. With `path` the
-        bytes go to the server's blob store; with `uri` only the pointer is
-        recorded. Best effort: a failed registration loses the link, not the
-        training.
-        """
-        if path is None:
-            return self._post(f"/api/v1/projects/{self.project}/artifacts",
-                              {"name": name, "kind": kind, "uri": uri,
-                               "run": self.key, "role": role})
-        try:
-            with open(path, "rb") as f:
-                data = f.read()
-        except OSError:
-            return False
-        query = urllib.parse.urlencode({"name": name, "kind": kind,
-                                        "run": self.key, "role": role})
-        req = urllib.request.Request(
-            f"{self.server}/api/v1/projects/{self.project}/artifacts/upload?{query}",
-            data=data,
-            headers={"Content-Type": mime_for(path),
-                     "Authorization": f"Bearer {self.token}",
-                     "User-Agent": USER_AGENT})
-        try:
-            with urllib.request.urlopen(req, timeout=30) as resp:
-                return 200 <= resp.status < 300
-        except (urllib.error.URLError, OSError, ValueError):
-            return False
-
-    def _upload(self, key: str, path: str, step: float,
-                mime: str | None) -> bool:
-        try:
-            with open(path, "rb") as f:
-                data = f.read()
-        except OSError:
-            return False
-        mime = mime or "application/octet-stream"
-        query = urllib.parse.urlencode({"run": self.key, "key": key,
-                                        "step": float(step)})
-        req = urllib.request.Request(
-            f"{self.server}/api/v1/projects/{self.project}/ingest/media?{query}",
-            data=data,
-            headers={"Content-Type": mime,
-                     "Authorization": f"Bearer {self.token}",
-                     "User-Agent": USER_AGENT})
-        try:
-            with urllib.request.urlopen(req, timeout=10) as resp:
-                return 200 <= resp.status < 300
-        except (urllib.error.URLError, OSError, ValueError):
-            return False
-
-    # ------------------------------------------------------------- public
-    def log(self, step: float, metrics: dict | None = None, **values) -> None:
-        payload = dict(metrics or {})
-        payload.update(values)
-        now = time.time()
-        points = [{"key": k, "step": float(step), "value": _num(v), "wall": now}
-                  for k, v in payload.items()]
-        with self._lock:
-            self._batch.extend(points)
-            self._spool(points)
-
-    def summary(self, **values) -> None:
-        self._post(f"/api/v1/projects/{self.project}/ingest/heartbeat",
-                   {"run": self.key, "data": values})
-
-    def finish(self, state: str = "finished") -> None:
-        self.summary(state=state)
-        self.sync()
-        self._stop.set()
-
-    def sync(self) -> None:
-        with self._lock:
-            pending = self._batch
-            self._batch = []
-        if not pending:
+    # -------------------------------------------------------------- private
+    def _open(self) -> None:
+        # Register the run (and its tags, if any) up front so it is visible
+        # before the first flushed batch. An empty config is omitted rather
+        # than sent as `{}`, which would erase what a previous session or the
+        # harvest recorded.
+        if self.transport is None:
             return
-        ok = self._post(f"/api/v1/projects/{self.project}/ingest/metrics",
-                        {"run": self.key, "points": pending})
-        if not ok:
-            with self._lock:
-                self._batch = pending + self._batch
+        self._post(self._base + "/runs", run_body(
+            self.settings.run, self.settings.display_name,
+            self._config or None, tags=self.settings.tags or None))
 
-    # ------------------------------------------------------------ private
-    def _ensure_run(self) -> None:
-        self._post(f"/api/v1/projects/{self.project}/runs",
-                   {"key": self.key, "name": self.key.upper(),
-                    "config": self._config, "state": "running"})
-
-    def _start(self) -> None:
-        def loop():
-            while not self._stop.wait(self._flush_seconds):
-                try:
-                    self.sync()
-                except Exception:  # noqa: BLE001 - never kill training
-                    pass
-            self.sync()
-
-        self._thread = threading.Thread(target=loop, daemon=True,
-                                        name=f"spice-track-{self.key}")
-        self._thread.start()
-        atexit.register(self._atexit)
-
-    def _atexit(self) -> None:
-        try:
-            self.sync()
-        except Exception:  # noqa: BLE001
-            pass
-
-    def _spool(self, points: list[dict]) -> None:
-        try:
-            with open(self.spool, "a", encoding="utf-8") as f:
-                for point in points:
-                    f.write(json.dumps(point) + "\n")
-        except OSError:
-            pass
-
-    def _send_json(self, method: str, path: str, body: dict) -> dict | None:
-        data = json.dumps(body).encode("utf-8")
-        req = urllib.request.Request(
-            self.server + path, data=data, method=method,
-            headers={"Content-Type": "application/json",
-                     "Authorization": f"Bearer {self.token}",
-                     "User-Agent": USER_AGENT})
-        try:
-            with urllib.request.urlopen(req, timeout=30) as resp:
-                return json.loads(resp.read().decode("utf-8") or "{}")
-        except (urllib.error.URLError, OSError, ValueError):
-            return None
+    def _upload(self, key: str, path: str, step: float) -> bool:
+        if self.transport is None:
+            return False
+        reply = self.transport.post_file(
+            self._base + "/ingest/media", path, mime_for(path),
+            {"run": self.settings.run, "key": key, "step": float(step)})
+        return reply.ok
 
     def _post(self, path: str, body: dict) -> bool:
-        data = json.dumps(body).encode("utf-8")
-        req = urllib.request.Request(
-            self.server + path, data=data,
-            headers={"Content-Type": "application/json",
-                     "Authorization": f"Bearer {self.token}",
-                     "User-Agent": USER_AGENT})
+        return self.transport.post_json(path, body).ok
+
+    def _send_json(self, path: str, body: dict) -> dict | None:
+        reply = self.transport.post_json(path, body)
+        return reply.json() if reply.ok else None
+
+    def _at_exit(self) -> None:
+        if self._closed:
+            return
         try:
-            with urllib.request.urlopen(req, timeout=10) as resp:
-                return 200 <= resp.status < 300
-        except (urllib.error.URLError, OSError, ValueError):
-            return False
+            self.sync()
+        except Exception:  # noqa: BLE001 - an exit hook must not raise
+            pass
+
+def _manifest(root: str, cap: int = 50000) -> list[dict]:
+    out: list[dict] = []
+    for parent, dirs, files in os.walk(root):
+        dirs.sort()
+        for filename in sorted(files):
+            full = os.path.join(parent, filename)
+            try:
+                digest = hashlib.sha256()
+                with open(full, "rb") as f:
+                    for chunk in iter(lambda: f.read(1 << 20), b""):
+                        digest.update(chunk)
+                size = os.path.getsize(full)
+            except OSError:
+                continue
+            relative = os.path.relpath(full, root).replace(os.sep, "/")
+            out.append({"path": relative, "sha256": digest.hexdigest(),
+                        "size": size})
+            if len(out) >= cap:
+                # The server refuses a larger manifest, so a version built
+                # from a capped list looks complete but is not. Say so rather
+                # than register a partial dataset silently.
+                warnings.warn(
+                    f"dataset manifest capped at {cap} files; this version "
+                    "does not cover the whole directory",
+                    RuntimeWarning, stacklevel=2)
+                return out
+    return out
 
 
-def _num(value):
-    try:
-        v = float(value)
-    except (TypeError, ValueError):
-        return None
-    return None if v != v else v
 
-
+# ------------------------------------------------------------------ public
 _runs: list[Run] = []
 
 
-def init(server: str, token: str, project: str, run: str,
-         config: dict | None = None, **kwargs) -> Run:
-    r = Run(server, token, project, run, config, **kwargs)
-    _runs.append(r)
-    return r
+def init(server: str | None = None, token: str | None = None,
+         project: str | None = None, run: str | None = None,
+         name: str | None = None, config: dict | None = None,
+         tags: list[str] | None = None, mode: str | None = None,
+         capture_provenance: bool = True, **kwargs) -> Run:
+    """Start (or resume) a run and return the handle.
+
+    Credentials and names fall back to `SPICE_MONITOR_URL`,
+    `SPICE_MONITOR_TOKEN`, `SPICE_PROJECT` and `SPICE_RUN`. `mode="offline"`
+    spools without posting and `mode="disabled"` makes every call a no-op.
+    """
+    values = dict(config or {})
+    if capture_provenance and "provenance" not in values:
+        try:
+            values["provenance"] = collect_provenance()
+        except Exception:  # noqa: BLE001 - never break training start-up
+            pass
+    # A kernel's cache may be wiped between sessions; keep the old default
+    # of a spool beside the working directory unless the caller moved it.
+    if "spool_dir" not in kwargs and not os.environ.get("SPICE_MONITOR_SPOOL"):
+        kwargs["spool_dir"] = ".spice_spool"
+    handle = Run(resolve(server=server, token=token, project=project,
+                         run=run, name=name, config=values, tags=tags,
+                         mode=mode, **kwargs))
+    _runs.append(handle)
+    return handle
 
 
 def sync_all() -> None:
-    for r in _runs:
-        r.sync()
+    """Flush every run started from this module."""
+    for handle in _runs:
+        handle.sync()
+
+
+__all__ = ["init", "sync_all", "Run", "collect_provenance", "mime_for",
+           "__version__"]

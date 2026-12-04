@@ -108,6 +108,10 @@ GET  /api/v1/media/{id}
 GET  /api/v1/projects/{pid}/logs
 ```
 
+`POST /projects/{pid}/runs` takes `{key, name?, config?, tags?, state?}`. Omitted `config` and `tags` leave the saved values alone, so a client can register a run before it knows its hyperparameters or labels; send `{}` or `[]` to clear one explicitly.
+
+Each metric point may carry an `id`. Two posts with the same id for a run store the point once, so a client can safely retry a batch whose response was lost. Points without an id keep the older behaviour: a repeated `(key, step)` becomes a new attempt.
+
 `ingest/session` is the progress a running remote session posts before its output can be collected: `{target, step, metrics: {...}}`. The older SPICE payload `{tag, ep, q_mean, ...}` maps onto the same run. It takes the token as `X-Auth-Token` or a Bearer header.
 
 `GET /runs/{rid}/metrics` takes `keys` and `max_points`. The server caps

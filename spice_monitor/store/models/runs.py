@@ -3,7 +3,7 @@
 """Runs, their metrics, tables, media, sources and shared samples."""
 from __future__ import annotations
 
-from sqlalchemy import Float, Index, Integer, Text, UniqueConstraint
+from sqlalchemy import Float, Index, Integer, Text, UniqueConstraint, text
 from sqlalchemy.orm import Mapped, mapped_column
 
 from .base import Base, _pk_text
@@ -69,6 +69,11 @@ class Metric(Base):
     __tablename__ = "metrics"
     __table_args__ = (
         Index("metrics_step", "run_id", "key", "step"),
+        # A client assigns one id per point, so a batch retried after a lost
+        # response is stored once. Rows written before ids existed keep the
+        # empty default and are left out of the index.
+        Index("metrics_point", "run_id", "point_id", unique=True,
+              sqlite_where=text("point_id != ''")),
         {"sqlite_with_rowid": False},
     )
 
@@ -78,6 +83,7 @@ class Metric(Base):
     attempt: Mapped[int] = mapped_column(Integer, primary_key=True, server_default="0")
     wall: Mapped[float | None] = mapped_column(Float)
     value: Mapped[float | None] = mapped_column(Float)
+    point_id: Mapped[str] = mapped_column(Text, nullable=False, server_default="")
 
 
 class RunTable(Base):

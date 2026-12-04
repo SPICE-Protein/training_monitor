@@ -7,6 +7,7 @@ import math
 
 from sqlalchemy import func, or_, select, tuple_
 from sqlalchemy.dialects.sqlite import insert as sqlite_insert
+from sqlalchemy.exc import IntegrityError
 
 from .downsample import downsample
 from .models import Metric
@@ -26,16 +27,32 @@ PAIR_CHUNK = 400
 WRITE_CHUNK = 500
 
 
-async def log_points(conn, run_id: str, points) -> int:
-    """Write `(key, step, attempt, value, wall)` tuples.
+async def stored_point_ids(conn, run_id: str, ids) -> set[str]:
+    """Which of these client-assigned ids are already stored for the run."""
+    wanted = [str(value) for value in dict.fromkeys(ids) if value]
+    found: set[str] = set()
+    for start in range(0, len(wanted), PAIR_CHUNK):
+        chunk = wanted[start:start + PAIR_CHUNK]
+        result = await conn.execute(
+            select(Metric.point_id)
+            .where(Metric.run_id == run_id, Metric.point_id.in_(chunk)))
+        found.update(result.scalars().all())
+    return found
 
-    `attempt` separates a repeated step from the original measurement. It is
-    assigned by the writer, not here, because only the writer knows how many
-    times it has seen that step.
-    """
-    payload = [{"run_id": run_id, "key": key, "step": float(step),
-                "attempt": int(attempt), "wall": wall, "value": value}
-               for (key, step, attempt, value, wall) in points]
+
+def _payload(run_id: str, points, ids) -> list[dict]:
+    out = []
+    for index, (key, step, attempt, value, wall) in enumerate(points):
+        point_id = ""
+        if ids is not None and index < len(ids):
+            point_id = str(ids[index] or "")
+        out.append({"run_id": run_id, "key": key, "step": float(step),
+                    "attempt": int(attempt), "wall": wall, "value": value,
+                    "point_id": point_id})
+    return out
+
+
+async def _insert(conn, payload: list[dict]) -> None:
     for start in range(0, len(payload), WRITE_CHUNK):
         stmt = sqlite_insert(Metric).values(payload[start:start + WRITE_CHUNK])
         stmt = stmt.on_conflict_do_update(
@@ -43,6 +60,41 @@ async def log_points(conn, run_id: str, points) -> int:
                             Metric.attempt],
             set_={"wall": stmt.excluded.wall, "value": stmt.excluded.value})
         await conn.execute(stmt)
+
+
+async def log_points(conn, run_id: str, points, ids=None) -> int:
+    """Write `(key, step, attempt, value, wall)` tuples.
+
+    `attempt` separates a repeated step from the original measurement. It is
+    assigned by the writer, not here, because only the writer knows how many
+    times it has seen that step.
+
+    `ids` is an optional list aligned with `points`, each one a client-assigned
+    id. A batch retried after its response was lost carries the same ids, so
+    rows already written are skipped instead of becoming a second attempt.
+    """
+    payload = _payload(run_id, points, ids)
+    if ids is not None:
+        stored = await stored_point_ids(
+            conn, run_id, [row["point_id"] for row in payload])
+        if stored:
+            payload = [row for row in payload
+                       if not row["point_id"] or row["point_id"] not in stored]
+    if not payload:
+        return 0
+    try:
+        await _insert(conn, payload)
+    except IntegrityError:
+        if ids is None:
+            raise
+        # A concurrent request stored one of these ids between the check and
+        # the insert. Re-read, drop the rows that are now present, retry once.
+        stored = await stored_point_ids(
+            conn, run_id, [row["point_id"] for row in payload])
+        payload = [row for row in payload
+                   if not row["point_id"] or row["point_id"] not in stored]
+        if payload:
+            await _insert(conn, payload)
     return len(payload)
 
 

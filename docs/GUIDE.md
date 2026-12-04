@@ -122,7 +122,7 @@ Points spool to a local file and post from a background thread. If the server is
 
 `init` records provenance in the run config: the git commit, branch and dirty flag of the working directory, the host, platform and Python version, the launch command, and torch's version, CUDA build and GPU names when torch is installed. Secret-looking command flags (`--token`, `--api-key=...`) are redacted before the command is stored. The run page shows a Provenance card, and the compare view warns when the selected runs span different commits or include a dirty tree. Pass `capture_provenance=False`, or put your own `provenance` object in `config`, when the automatic capture is not what you want.
 
-`training_monitor_client` is the same client as an installable package, for hosts that can take a dependency. It lives in its own repository next to this one. It uses httpx, exposes a sync `Run` and an awaitable `AsyncRun`, keeps the same JSONL spool and retry policy, and carries the three framework callbacks. `spice_track.py` stays for kernels that can only copy one file into the working directory.
+`training_monitor_client` is the same client as an installable package, for hosts that can take a dependency. It lives in its own repository next to this one. It uses httpx, exposes a sync `Run` and an awaitable `AsyncRun`, keeps the same JSONL spool and retry policy, and carries the three framework callbacks. `spice_track.py` stays for kernels that can only copy one file into the working directory; it is generated from the package by `tools/bundle.py` in the client repository, so there is one wire format, spool and retry policy rather than two drifting copies. Regenerate it after changing those modules, and use `tools/bundle.py --check <path>` to fail a release when the checked-in file is stale.
 
 ```bash
 pip install -e ../training_monitor_client
@@ -131,12 +131,14 @@ pip install -e ../training_monitor_client
 ```python
 import training_monitor_client as tm
 
-run = tm.init(project="<project id>", run="run-a", config={"lr": 3e-4})
-run.log(step=1, loss=0.81)
-run.finish()
+with tm.init(project="<project id>", run="run-a",
+             config={"lr": 3e-4}, tags=["baseline"]) as run:
+    run.log(step=1, loss=0.81)
 
 run = await tm.init_async(project="<project id>", run="run-b")
 ```
+
+The context manager finishes the run, marking a raised exception as `failed`. `run.pending` is the number of points still waiting for the server; `finish()` returns `True` once nothing is left to replay. The client registers `tags` with the run, and omitting `config` or `tags` on a re-registration keeps what is already stored. Points carry client-assigned ids, so a batch the client retries after a lost response is stored once rather than becoming a second attempt at the same step.
 
 ### Framework callbacks
 

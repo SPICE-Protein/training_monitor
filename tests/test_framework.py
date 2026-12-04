@@ -101,7 +101,9 @@ def test_keras_callback_logs_one_point_per_epoch(monkeypatch):
 
 def test_log_config_merges_with_what_init_sent():
     run = spice_track.Run.__new__(spice_track.Run)
-    run.project, run.key = "p", "r"
+    run._base = "/api/v1/projects/p"
+    run.settings = types.SimpleNamespace(run="r", display_name="r", tags=[])
+    run.transport = object()
     run._config = {"lr": 1e-3}
     sent = []
     run._post = lambda path, body: sent.append((path, body)) or True

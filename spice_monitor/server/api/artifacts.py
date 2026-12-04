@@ -2,13 +2,13 @@
 
 """Artifact versions, lineage, links and aliases."""
 from __future__ import annotations
-import asyncio
 from fastapi import APIRouter, Depends, HTTPException, Request
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 from ...auth import rbac
 from ...store import (artifacts as artifacts_store, audit as audit_store,
-                      blobs, evals as evals_store, runs as runs_store)
+                      evals as evals_store, runs as runs_store)
+from ..uploads import body_to_blob
 from .schemas import ArtifactIn, ArtifactLinkIn, ArtifactPromoteIn
 from .access import _project, _run, _run_by_name, db, principal
 
@@ -90,21 +90,16 @@ async def upload_artifact(pid: str, request: Request, name: str,
     Raw bytes keep the client stdlib-only, matching the media endpoint.
     """
     await _project(conn, who, pid, "ingest")
-    data = await request.body()
-    if not data:
-        raise HTTPException(400, "empty body")
-    if len(data) > ARTIFACT_MAX_BYTES:
-        raise HTTPException(413, f"artifact is limited to {ARTIFACT_MAX_BYTES} bytes")
+    sha, size = await body_to_blob(request, request.app.state.db_path,
+                                   ARTIFACT_MAX_BYTES)
     run_id = ""
     if run:
         run_id = (await _run_by_name(conn, pid, run))["id"]
-    root = blobs.root_for(request.app.state.db_path)
-    sha = await asyncio.to_thread(blobs.put, root, data)
     mime = (request.headers.get("content-type") or "application/octet-stream")
     mime = mime.split(";")[0].strip().lower() or "application/octet-stream"
     item = await artifacts_store.register(
         conn, pid, name, kind=kind, uri=f"blob://{sha}", sha256=sha,
-        size=len(data), meta={"mime": mime}, run_id=run_id or None, role=role,
+        size=size, meta={"mime": mime}, run_id=run_id or None, role=role,
         created_by=who.user_id)
     await conn.commit()
     item["links"] = await artifacts_store.links(conn, item["id"])

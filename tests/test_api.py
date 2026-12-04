@@ -120,6 +120,40 @@ def test_a_rerun_episode_is_kept_over_http(client):
     assert series == [[12, 0.864], [12, None]]
 
 
+def test_a_retried_batch_is_stored_once(client):
+    pid = _project(client)["id"]
+    body = {"run": "1hyq", "points": [
+        {"id": "batch-0", "key": "loss", "step": 1, "value": 0.5},
+        {"id": "batch-1", "key": "acc", "step": 1, "value": 0.9}]}
+    for _ in range(2):
+        r = client.post(f"/api/v1/projects/{pid}/ingest/metrics", json=body)
+        assert r.status_code == 204, r.text
+    run = [r for r in client.get(f"/api/v1/projects/{pid}/runs").json()["runs"]
+           if r["key"] == "1hyq"][0]
+    series = client.get(f"/api/v1/runs/{run['id']}/metrics"
+                        "?keys=loss,acc").json()["series"]
+    assert series["loss"] == [[1.0, 0.5]]
+    assert series["acc"] == [[1.0, 0.9]]
+
+
+def test_a_run_registration_carries_tags_and_keeps_unset_fields(client):
+    pid = _project(client)["id"]
+    url = f"/api/v1/projects/{pid}/runs"
+    made = client.post(url, json={"key": "1hyq", "tags": ["baseline", "v2"],
+                                  "config": {"lr": 3e-4}})
+    assert made.status_code == 201, made.text
+    # A later registration that only names the run must not wipe either.
+    client.post(url, json={"key": "1hyq", "name": "1HYQ"})
+    run = [r for r in client.get(url).json()["runs"] if r["key"] == "1hyq"][0]
+    assert run["tags"] == ["baseline", "v2"]
+    assert run["config"] == {"lr": 3e-4}
+    assert run["name"] == "1HYQ"
+    # An explicit empty list is how a caller clears tags.
+    client.post(url, json={"key": "1hyq", "tags": []})
+    run = [r for r in client.get(url).json()["runs"] if r["key"] == "1hyq"][0]
+    assert run["tags"] == []
+
+
 def test_an_ingest_token_can_write_but_not_read(client):
     made = _project(client)
     pid = made["id"]

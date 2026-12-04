@@ -141,8 +141,14 @@ class TaskPatch(BaseModel):
 class RunIn(BaseModel):
     key: str
     name: str | None = None
-    config: dict = Field(default_factory=dict)
+    # None keeps the config a previous session recorded; an explicit dict
+    # replaces it. A client that registers a run before it has hyperparameters
+    # must not wipe the ones the harvest or an earlier attempt wrote.
+    config: dict | None = None
     state: str = "running"
+    # None keeps saved tags, so a heartbeat-style re-registration does not
+    # clear the labels a person set. An empty list clears them.
+    tags: list[str] | None = None
 
 
 class Point(BaseModel):
@@ -151,6 +157,9 @@ class Point(BaseModel):
     value: float | None = None
     attempt: int | None = None
     wall: float | None = None
+    # Client-assigned, unique per persisted point. A retried batch reuses its
+    # ids, which is how ingest stays idempotent when a response is lost.
+    id: str = ""
 
 
 class MetricsIn(BaseModel):

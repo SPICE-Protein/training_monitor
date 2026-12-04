@@ -135,6 +135,17 @@ async def init(path: str) -> None:
         await conn.execute(text(
             "CREATE INDEX IF NOT EXISTS sweep_trials_run "
             "ON sweep_trials (run_id)"))
+        metric_columns = await conn.run_sync(
+            lambda sync: {c["name"] for c in
+                          inspect(sync).get_columns("metrics")})
+        if "point_id" not in metric_columns:
+            await conn.execute(text(
+                "ALTER TABLE metrics ADD COLUMN point_id TEXT NOT NULL "
+                "DEFAULT ''"))
+        # Old rows share the empty id; only client-assigned ids are unique.
+        await conn.execute(text(
+            "CREATE UNIQUE INDEX IF NOT EXISTS metrics_point "
+            "ON metrics (run_id, point_id) WHERE point_id != ''"))
 
 
 def init_sync(path: str) -> None:
