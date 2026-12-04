@@ -6,7 +6,7 @@ import os
 from sqlalchemy import select
 
 from spice_monitor.profiles.spice.source import SpiceSource, launched_proteins
-from spice_monitor.store import db, metrics
+from spice_monitor.store import db, metrics, runs
 from spice_monitor.store.models import Metric, Run
 
 from sync_store import first
@@ -84,6 +84,25 @@ async def test_nan_survivors_do_not_break_the_summary(tmp_path):
     summary = json.loads(row.summary)
     assert summary["last_survivors"] is None
     assert summary["last_q"] == 0.82
+
+
+async def test_rescan_keeps_fields_another_writer_published(tmp_path):
+    """The training loop's heartbeat stamps `code`; a rescan cannot see it in
+    the files, but it must not delete it from the run page."""
+    build = _build(tmp_path)
+    db_path = str(tmp_path / "m.db")
+    await db.init(db_path)
+    async with db.connect(db_path) as conn:
+        src = SpiceSource(build, "pid")
+        await src.scan(conn)
+        row = (await conn.execute(
+            select(Run.id).where(Run.key == "1hyq"))).first()
+        await runs.update_summary(conn, row.id, {"code": "model abc main clean"})
+        await src.scan(conn)
+        summary = json.loads((await conn.execute(
+            select(Run.summary).where(Run.key == "1hyq"))).first().summary)
+    assert summary["code"] == "model abc main clean"
+    assert summary["episodes"] == 13       # 11, 12 and the rerun row
 
 
 async def test_partial_line_is_not_consumed(tmp_path):

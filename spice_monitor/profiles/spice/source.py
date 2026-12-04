@@ -20,7 +20,10 @@ import os
 import re
 import time
 
+from sqlalchemy import select
+
 from ...store import metrics, runs
+from ...store.models import Run
 from .tables import dedup_pathb
 from ...sources.csvio import (
     as_step as _as_step,
@@ -189,7 +192,17 @@ class SpiceSource:
             state = "partial"
         else:
             state = "queued"
-        return {
+        # A rescan recomputes everything it can see from the files. Fields it
+        # cannot see (the training loop's `code` stamp, anything else ingest
+        # published) belong to another writer and must survive the merge:
+        # otherwise a scan a minute later wipes them off the run page.
+        raw = (await conn.execute(
+            select(Run.summary).where(Run.id == run_id))).scalar_one_or_none()
+        try:
+            kept = json.loads(raw or "{}")
+        except ValueError:
+            kept = {}
+        return {**kept, **{
             "episodes": max(episodes, ck_ep),
             "max_episodes": max_ep,
             "complete": bool(max(episodes, ck_ep) >= max_ep),
@@ -205,7 +218,7 @@ class SpiceSource:
             "checkpoint_n": files,
             "checkpoint_ep": ck_ep,
             "has_log": os.path.isfile(os.path.join(self.runs, tag, "train.log")),
-        }
+        }}
 
     def log_tail(self, name: str, tag: str, lines: int = 200) -> str:
         if name == "supervisor":
