@@ -11,3 +11,11 @@ var/
 frontend/node_modules/
 frontend/.svelte-kit/
 frontend/build/
+
+# Only the generic and SPICE presets belong in the core tree. A pipeline
+# preset is project-specific and lives in that project.
+spice_monitor/profiles/*
+!spice_monitor/profiles/__init__.py
+!spice_monitor/profiles/base.py
+!spice_monitor/profiles/registry.py
+!spice_monitor/profiles/spice/
