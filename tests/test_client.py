@@ -95,6 +95,25 @@ def test_the_single_file_client_uploads_files_as_multipart(tmp_path,
     run.finish()
 
 
+def test_the_single_file_client_waits_longer_for_a_checkpoint(tmp_path,
+                                                              monkeypatch):
+    timeouts = []
+
+    def fake_urlopen(request, timeout=0):
+        timeouts.append(timeout)
+        return _Response()
+
+    monkeypatch.setattr(spice_track.urllib.request, "urlopen", fake_urlopen)
+    run = spice_track.init(server="http://m", token="t", project="p",
+                           run="r", capture_provenance=False,
+                           spool_dir=str(tmp_path), flush_seconds=60.0)
+    path = tmp_path / "ckpt.bin"
+    path.write_bytes(b"x" * (2 << 20))
+    assert run.log_artifact("ckpt", str(path), kind="model")
+    assert timeouts[-1] == 60.0
+    run.finish()
+
+
 def test_the_single_file_client_captures_provenance_by_default(tmp_path,
                                                                monkeypatch):
     _capture(monkeypatch)

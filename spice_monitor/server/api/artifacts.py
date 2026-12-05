@@ -2,6 +2,9 @@
 
 """Artifact versions, lineage, links and aliases."""
 from __future__ import annotations
+
+import os
+
 from fastapi import APIRouter, Depends, HTTPException, Request
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -12,7 +15,19 @@ from ..uploads import body_to_blob
 from .schemas import ArtifactIn, ArtifactLinkIn, ArtifactPromoteIn
 from .access import _project, _run, _run_by_name, db, principal
 
-ARTIFACT_MAX_BYTES = 64 * 1024 * 1024
+def _artifact_limit() -> int | None:
+    """The optional upload cap, in bytes; `None` means unlimited.
+
+    Checkpoints are routinely larger than any fixed default, and the upload
+    path streams the body to disk, so the default is no limit. An operator
+    who needs a disk guard sets `SPICE_MONITOR_ARTIFACT_MAX_BYTES` to a
+    positive byte count.
+    """
+    raw = os.environ.get("SPICE_MONITOR_ARTIFACT_MAX_BYTES", "").strip()
+    return int(raw) if raw.isdigit() and int(raw) > 0 else None
+
+
+ARTIFACT_MAX_BYTES = _artifact_limit()
 router = APIRouter()
 
 # --------------------------------------------------------------- artifacts

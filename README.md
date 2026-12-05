@@ -124,7 +124,7 @@ spice-monitor project create --org lab --slug exp --name Experiments \
 spice-monitor serve --port 8080 --frontend frontend/build
 ```
 
-Python 3.11 or newer is required. Bun is only needed to build the dashboard; the server never runs Node. `SPICE_MONITOR_DB` moves the SQLite file, which defaults to `./var/monitor.db`. `spice-monitor serve` also starts the directory watchers and the ingest routes.
+Python 3.11 or newer is required. Bun is only needed to build the dashboard; the server never runs Node. `SPICE_MONITOR_DB` moves the SQLite file, which defaults to `./var/monitor.db`, and `SPICE_MONITOR_ARTIFACT_MAX_BYTES` optionally caps artifact uploads (unlimited by default). `spice-monitor serve` also starts the directory watchers and the ingest routes.
 
 ## Connect your training
 

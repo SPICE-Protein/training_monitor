@@ -22,14 +22,17 @@ CHUNK = 1 << 20
 
 
 async def body_to_blob(request: Request, db_path: str,
-                       max_bytes: int) -> tuple[str, int]:
+                       max_bytes: int | None = None) -> tuple[str, int]:
     """Store the body as a blob and return `(sha256, size)`.
 
-    A declared Content-Length over the limit is refused before reading, so a
-    client that is about to upload several gigabytes learns immediately.
+    `max_bytes=None` means no limit: a checkpoint is routinely larger than
+    any fixed cap, and the body goes to disk a chunk at a time, so its size
+    costs disk rather than memory. A declared Content-Length over a limit
+    is still refused before reading.
     """
     declared = request.headers.get("content-length", "")
-    if declared.isdigit() and int(declared) > max_bytes:
+    if max_bytes is not None and declared.isdigit() \
+            and int(declared) > max_bytes:
         raise HTTPException(413, f"body is limited to {max_bytes} bytes")
     root = blobs.root_for(db_path)
     os.makedirs(root, exist_ok=True)
@@ -42,7 +45,7 @@ async def body_to_blob(request: Request, db_path: str,
                 if not chunk:
                     continue
                 size += len(chunk)
-                if size > max_bytes:
+                if max_bytes is not None and size > max_bytes:
                     raise HTTPException(
                         413, f"body is limited to {max_bytes} bytes")
                 digest.update(chunk)

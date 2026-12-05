@@ -597,6 +597,8 @@ curl -X POST -H "Authorization: Bearer $TOKEN" -H "Content-Type: application/oct
   "https://monitor.example/api/v1/projects/$PID/artifacts/upload?name=encoder&kind=model&run=entry12"
 ```
 
+The upload body is streamed to a temporary file and hashed while it arrives, so memory stays flat and a checkpoint of any size is allowed by default. An operator who wants a disk guard sets `SPICE_MONITOR_ARTIFACT_MAX_BYTES` to a positive byte count; the client also scales its read timeout with the file size, so a large upload is not cut off and retried.
+
 Each artifact links to the runs that consumed or produced it. The lineage view walks those links in both directions: producing run, its other inputs, the runs that produced those, up to a depth and node budget. Uploaded bytes live in the same content-addressed blob store as media, keyed by sha256, so registering the same file twice stores one copy.
 
 Aliases are moving labels scoped to one artifact name: `PUT .../artifacts/{aid}/aliases/best` points `best` at that version, and setting it again on another version moves the label. `GET .../aliases/model/best` resolves it. Aliases live in their own table, so deleting a version removes the labels that pointed at it.
