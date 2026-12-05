@@ -59,7 +59,7 @@ async def upload_project_files(
     picker sends `folder/sub/file`, so one request recreates the tree. When
     the field is absent the upload's own file name is used.
     """
-    await _project(conn, who, pid, "manage")
+    await _project(conn, who, pid, "write")
     root = _workspace(request, pid)
     saved = []
     total = 0
@@ -239,7 +239,7 @@ async def import_project_files(pid: str, body: FileImportIn, request: Request,
                                who: rbac.Principal = Depends(principal),
                                conn: AsyncSession = Depends(db)):
     """Run one of the importers against a path inside the workspace."""
-    await _project(conn, who, pid, "manage")
+    await _project(conn, who, pid, "write")
     root = _workspace(request, pid)
     try:
         target = files_store.resolve(root, body.path)
