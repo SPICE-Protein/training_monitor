@@ -24,13 +24,13 @@ def test_generic_is_the_fallback_and_spice_declares_its_own_parts():
     generic = profiles.get("")
     assert generic.key == "generic"
     assert generic.driver == "generic"
-    assert generic.source_types == ("csv-dir", "event-dir")
+    assert generic.source_types == ("csv-dir", "event-dir", "visualdl-dir")
     spice = profiles.get("spice-posttrain")
     assert spice.driver == "spice"
     assert spice.source_types == ("spice-state",)
     assert driver_for("spice") is not generic
     kinds = {item["type"] for item in sources.schema()}
-    assert {"csv-dir", "event-dir", "spice-state"} <= kinds
+    assert {"csv-dir", "event-dir", "visualdl-dir", "spice-state"} <= kinds
 
 
 def test_source_schema_carries_the_fields_the_wizard_renders():

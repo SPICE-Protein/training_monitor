@@ -7,6 +7,7 @@ The [README](../README.md) covers the product, quick start and deployment. This 
 - [Sources](#sources)
   - [CSV directory](#csv-directory)
   - [TensorBoard logdir](#tensorboard-logdir)
+  - [VisualDL logdir](#visualdl-logdir)
   - [Python client](#python-client)
   - [Framework callbacks](#framework-callbacks)
   - [Workspace files](#workspace-files)
@@ -102,6 +103,16 @@ Each file keeps a byte offset. A record is consumed only after its length CRC an
 
 Scalars come from `simple_value` (tf1) or a float or double scalar tensor (tf2). Histograms, images and audio are skipped. The watcher runs on the same 15 second loop as the other sources, and reads only the bytes appended since the last scan.
 
+### VisualDL logdir
+
+VisualDL is PaddlePaddle's logger. A job that writes it, directly with `LogWriter` or through `paddle.callbacks.VisualDL`, can be tracked without changing the training code:
+
+```json
+{"source": {"type": "visualdl-dir", "dir": "/data/visualdl"}}
+```
+
+The layout follows the writer: the nearest folder that contains a `vdlrecords.*.log` file is one run, every such file in that folder belongs to it, `rankN` folders fold into their parent, and `run.json` is honoured the same way as for TensorBoard. A VisualDL record is an 8 byte little-endian length followed by a `Record` protobuf and no checksum, so a short tail is a write in progress and is retried on the next scan. `Value.id` is the step and `Value.timestamp` is in milliseconds. `add_scalars` records are stored as `<main_tag>_<sub_tag>`, the label VisualDL itself shows; `meta_data` supplies the run name when `run.json` has none, and `add_hparams` records merge into the run config. Images, audio, histograms and curves are skipped.
+
 ### Python client
 
 ```python
@@ -150,9 +161,10 @@ from spice_monitor.client import framework
 trainer = pl.Trainer(logger=framework.lightning_logger(run))
 trainer = transformers.Trainer(..., callbacks=[framework.hf_callback(run)])
 model.fit(..., callbacks=[framework.keras_callback(run)])
+model.fit(..., callbacks=[framework.paddle_callback(run)])
 ```
 
-Metrics arrive through `on_log`, `log_metrics` or each epoch end, whichever the framework offers, filtered to finite numbers. Hyperparameters merge into the run config at `fit` time, after `init` already created the run. Training end closes the run.
+Metrics arrive through `on_log`, `log_metrics` or each epoch end, whichever the framework offers, filtered to finite numbers. The Paddle callback writes `train/<metric>` at each batch end and `eval/<metric>` at evaluation end, the same tags Paddle's own VisualDL callback uses. Hyperparameters merge into the run config at `fit` time, after `init` already created the run. Training end closes the run.
 
 ### Workspace files
 
@@ -160,7 +172,7 @@ A project's **Files** page is a file manager for logs that do not sit on the mon
 
 Instead of uploading a tree, the same page clones a Git repository into the workspace. The new-project wizard has the same optional fields. Give an `https://` URL for a public repository or an `ssh://` or `git@host:path` URL for a private one; the monitor shows its public key, which you add as a read-only deploy key on the repository. The checkout is depth 1 on one branch, with submodules and LFS content disabled, and is capped at 1 GiB and 200,000 files. A later sync is fast-forward only and refuses to run when the checkout has local changes, so the file manager never silently loses an edit. The `.git` directory is hidden from the browser. A project has one repository; **Forget** removes the link and keeps the files, and each sync is audited as `project.git.sync`. Large checkpoints and datasets do not belong in Git: keep them in the dataset or artifact registry, which records where the bytes live.
 
-Two actions connect the workspace to tracking. **Watch this folder** writes the absolute folder path into the project source (`event-dir`, `csv-dir` or `spice-state`) and the regular watcher picks it up on its next scan. **Import from this path** runs the TensorBoard, W&B, MLflow or SwanLab importer against the folder or file without copying it again.
+Two actions connect the workspace to tracking. **Watch this folder** writes the absolute folder path into the project source (`event-dir`, `visualdl-dir`, `csv-dir` or `spice-state`) and the regular watcher picks it up on its next scan. **Import from this path** runs the TensorBoard, VisualDL, W&B, MLflow or SwanLab importer against the folder or file without copying it again.
 
 Paths are relative to the workspace and resolved on the server. `..` and absolute paths are refused, and a symbolic link anywhere in the path is rejected rather than followed, so a project manager cannot use the manager to read or delete files outside the project. Uploads stream to a temporary file in the destination directory and are renamed into place after they pass the size check. A file is capped at 2 GiB and a batch at 4 GiB. All workspace routes require project `manage` rights and write to the audit trail.
 
@@ -173,6 +185,14 @@ spice-monitor import tensorboard --project exp --run run-a --path /data/runs/run
 ```
 
 The TensorBoard reader is stdlib only: it walks TFRecord framing and the few protobuf fields that carry scalars (`simple_value` from tf1 and a float scalar tensor from tf2). Histograms, images and audio are skipped. Points already in the database are skipped, so running the import twice does not inflate a series. The settings page has the same import behind a form, restricted to project managers because it reads a path on the host.
+
+VisualDL logs use the same watcher parser and the same one-shot form:
+
+```bash
+spice-monitor import visualdl --project exp --run run-a --path /data/runs/run-a/vdl
+```
+
+A directory is walked for `vdlrecords.*.log` files, and points already in the database are skipped.
 
 MLflow runs come in as JSON (`{"runs": [...]}`, a single run object, or a bare list) or as a file-store directory (`mlruns/<experiment>/<run_id>/` with `meta.yaml`, `params/`, `metrics/` and `tags/`). Metrics may be a list of `{key, value, step, timestamp}` records, a mapping of tag to its latest value, or a mapping of tag to `{step: value}`. Parameters are converted from MLflow's strings to numbers and booleans where they parse, tags and the MLflow run id go into the run config, and re-importing skips what is already stored.
 
@@ -674,7 +694,7 @@ Direct destinations (`https://…`, `slack:…`, `discord:…`, `telegram:…`) 
 spice_monitor/
   store/          SQLAlchemy models and async queries, metrics, downsampling, sweeps, LLM spans, audit
   auth/           passwords, sessions, tokens, OIDC, rbac
-  sources/        csv-dir, TensorBoard and SPICE watchers, TensorBoard/MLflow/W&B/SwanLab import
+  sources/        csv-dir, TensorBoard, VisualDL and SPICE watchers, TensorBoard/VisualDL/MLflow/W&B/SwanLab import
   adapters/       kaggle, local, slurm, registry
   exec/           executor, placement, admission policy, suggester, state store, flow and run DAG runtimes
   server/         FastAPI app, API routes, SCIM, panels
@@ -694,7 +714,7 @@ uv run pytest -q
 
 The client package lives in its own repository with its own suite. Its contract test runs against this app when `spice_monitor` is installed in the same environment.
 
-The suite covers the rerun rule in both watchers, byte offsets and partial lines, scrypt and token handling, role overrides, run-level read grants and their limits, expression and Lua sandboxing, the default flows, the stale-checkpoint guard, the executor loop against a fake adapter, media types for the 3D viewers, the run DAG state machine, artifact versions, aliases, lifecycle stages and promotion gates, cross-project links, Git workspace clone, fast-forward and dirty-checkout refusal, dataset versions, run health thresholds and their dedup, provenance capture and secret redaction, report snapshots and their standalone HTML export, placement ranking and budget refusal, sweep expansion, claiming, Bayesian suggestions to the budget, early stop on a stalled or met objective, live pruning against the finished median, successive-halving promotion to a larger budget, external suggesters and executor linkage, admission quotas and backoff, audit writes and their administrator-only read, MLflow, W&B and SwanLab imports, LLM trace roll-up, human scoring, command judges and evaluation sets, OIDC login with a fake provider, SCIM user and group provisioning, flow replay, and the HTTP surface through FastAPI's test client. Event parsing is tested twice: against hand-built TFRecord bytes and against event files written by PyTorch, Lightning and a HuggingFace Trainer (checked in under `tests/fixtures/tensorboard`, regenerated by `tools/make_event_fixtures.py`). Lua tests skip when `lupa` is not installed.
+The suite covers the rerun rule in both watchers, byte offsets and partial lines, scrypt and token handling, role overrides, run-level read grants and their limits, expression and Lua sandboxing, the default flows, the stale-checkpoint guard, the executor loop against a fake adapter, media types for the 3D viewers, the run DAG state machine, artifact versions, aliases, lifecycle stages and promotion gates, cross-project links, Git workspace clone, fast-forward and dirty-checkout refusal, dataset versions, run health thresholds and their dedup, provenance capture and secret redaction, report snapshots and their standalone HTML export, placement ranking and budget refusal, sweep expansion, claiming, Bayesian suggestions to the budget, early stop on a stalled or met objective, live pruning against the finished median, successive-halving promotion to a larger budget, external suggesters and executor linkage, admission quotas and backoff, audit writes and their administrator-only read, VisualDL record parsing and imports, MLflow, W&B and SwanLab imports, LLM trace roll-up, human scoring, command judges and evaluation sets, OIDC login with a fake provider, SCIM user and group provisioning, flow replay, and the HTTP surface through FastAPI's test client. Event parsing is tested twice: against hand-built TFRecord bytes and against event files written by PyTorch, Lightning and a HuggingFace Trainer (checked in under `tests/fixtures/tensorboard`, regenerated by `tools/make_event_fixtures.py`). VisualDL parsing follows the same rule, with a log written by `visualdl.LogWriter` under `tests/fixtures/visualdl` and regenerated by `tools/make_visualdl_fixture.py`. Lua tests skip when `lupa` is not installed.
 
 The built front end can be walked in a headless browser, which fails on any console or page error and writes screenshots to `build/debug`:
 

@@ -2,9 +2,10 @@
 
 """Project profiles: the pipeline conventions a project opts into.
 
-`generic` is the default. `spice-posttrain` is a built-in preset; a future
-pipeline adds a module beside it and registers itself here. The registry is
-the only place the core asks "what kind of project is this".
+`generic` is the default and `spice-posttrain` is the built-in preset. The
+folder ships no other pipeline: a fork keeps its own preset outside this
+tree, so the core never grows one project's conventions. The registry is the
+only place the core asks "what kind of project is this".
 """
 from __future__ import annotations
 
@@ -16,7 +17,7 @@ GENERIC = Profile(
     label="Generic",
     description="Track any trainer that writes metrics, without a pipeline preset.",
     driver="generic",
-    source_types=("csv-dir", "event-dir"),
+    source_types=("csv-dir", "event-dir", "visualdl-dir"),
     default_flows=("failed", "session"),
     layout="generic",
     run_cards=(),

@@ -1,6 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-or-later
 
-"""TensorBoard, MLflow, W&B and SwanLab imports."""
+"""TensorBoard, VisualDL, MLflow, W&B and SwanLab imports."""
 from __future__ import annotations
 from fastapi import APIRouter, Depends, HTTPException
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -26,6 +26,23 @@ async def import_tensorboard(pid: str, body: ImportIn,
     try:
         return await tensorboard_import.import_path(conn, pid, body.run,
                                                     body.path)
+    except FileNotFoundError as exc:
+        raise HTTPException(404, str(exc)) from exc
+    except (OSError, ValueError) as exc:
+        raise HTTPException(400, f"cannot import {body.path}: {exc}") from exc
+
+
+@router.post("/projects/{pid}/import/visualdl", status_code=201)
+async def import_visualdl(pid: str, body: ImportIn,
+                          who: rbac.Principal = Depends(principal),
+                          conn: AsyncSession = Depends(db)):
+    """Read vdlrecords files from a path on the server and store their scalars."""
+    from ...sources import visualdl_import
+
+    await _project(conn, who, pid, "manage")
+    try:
+        return await visualdl_import.import_path(conn, pid, body.run,
+                                                 body.path)
     except FileNotFoundError as exc:
         raise HTTPException(404, str(exc)) from exc
     except (OSError, ValueError) as exc:

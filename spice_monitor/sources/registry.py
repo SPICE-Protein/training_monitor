@@ -2,7 +2,8 @@
 
 """Source types a project can watch.
 
-The generic monitors (a CSV directory and a TensorBoard logdir) are built in.
+The generic monitors (a CSV directory, a TensorBoard logdir and a VisualDL
+logdir) are built in.
 A pipeline profile registers the source that understands its own layout, so
 `source_for` never has to know which trainer wrote the files. The schema is
 served to the project wizard, the same way adapter schemas are.
@@ -14,6 +15,7 @@ from typing import Callable
 
 from .csv_dir import CsvDirSource
 from .event_dir import EventDirSource
+from .visualdl_dir import VisualDLDirSource
 
 
 @dataclass
@@ -39,6 +41,13 @@ def _event_dir(src: dict, project_id: str):
                           bool(src.get("merge_ranks", True)))
 
 
+def _visualdl_dir(src: dict, project_id: str):
+    if not src.get("dir"):
+        return None
+    return VisualDLDirSource(str(src["dir"]), project_id,
+                             bool(src.get("merge_ranks", True)))
+
+
 BUILTIN = [
     SourceType(
         kind="csv-dir",
@@ -61,6 +70,18 @@ BUILTIN = [
              "type": "bool", "default": True},
         ),
         factory=_event_dir),
+    SourceType(
+        kind="visualdl-dir",
+        label="VisualDL logdir",
+        description="Reads vdlrecords.*.log files written by VisualDL or "
+                    "PaddlePaddle's VisualDL callback.",
+        fields=(
+            {"name": "dir", "label": "Logdir", "required": True,
+             "placeholder": "/data/visualdl"},
+            {"name": "merge_ranks", "label": "Fold rankN folders into the run",
+             "type": "bool", "default": True},
+        ),
+        factory=_visualdl_dir),
 ]
 
 _CUSTOM: dict[str, SourceType] = {}

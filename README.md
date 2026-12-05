@@ -24,7 +24,7 @@
 
 ![SPICE Training Monitor dashboard](docs/assets/dashboard.png)
 
-SPICE Training Monitor (STM) is a single-process, self-hosted control plane for training runs. Point it at a TensorBoard logdir or a directory of CSVs and it starts tracking without an SDK or a code change. When a run ends, it can place the next session on Kaggle, a local process or Slurm, decide what to run from a flow or run DAG, and keep the lab's projects, members, alerts and board in the same place.
+SPICE Training Monitor (STM) is a single-process, self-hosted control plane for training runs. Point it at a TensorBoard or VisualDL logdir, or a directory of CSVs, and it starts tracking without an SDK or a code change. When a run ends, it can place the next session on Kaggle, a local process or Slurm, decide what to run from a flow or run DAG, and keep the lab's projects, members, alerts and board in the same place.
 
 One run can be a language-model fine-tune, a diffusion job, a protein design lineage or a physics sweep. A project profile decides the source, session driver, default flows and dashboard it starts with; `generic` works with any trainer, and a SPICE post-train preset ships built in.
 
@@ -33,19 +33,19 @@ One run can be a language-model fine-tune, a diffusion job, a protein design lin
 
 ## Why this exists
 
-Start with the files a trainer already writes: TensorBoard events, CSVs, a `run.json`. STM reads them in place, then keeps going into execution.
+Start with the files a trainer already writes: TensorBoard events, VisualDL records, CSVs, a `run.json`. STM reads them in place, then keeps going into execution.
 
-- **Zero-code ingestion.** TensorBoard event files and CSV directories are read in place. The training process needs no package, no token and no network call.
+- **Zero-code ingestion.** TensorBoard event files, VisualDL records and CSV directories are read in place. The training process needs no package, no token and no network call.
 - **One process, one file.** FastAPI, the watchers, the executor and the schedulers run in one process over SQLite in WAL mode. Media and artifacts are content-addressed files beside the database. There is no Postgres, Redis, queue or object store to operate.
 - **Tracking continues into execution.** A project can place and run its next session on Kaggle, a workstation or Slurm, then choose the next step from the session's output.
 - **Built for a lab.** Organisations, projects, run-level shares, OIDC, SCIM, audit, alerts and a project board are in the same build.
-- **Open formats, open source.** TensorBoard, MLflow, W&B and SwanLab imports, a documented HTTP API and MCP tools. AGPL-3.0-or-later, with a commercial license for closed deployments.
+- **Open formats, open source.** TensorBoard, VisualDL, MLflow, W&B and SwanLab imports, a documented HTTP API and MCP tools. AGPL-3.0-or-later, with a commercial license for closed deployments.
 
 ## What you get
 
 | Area | Capabilities |
 | --- | --- |
-| **Track** | CSV-directory watcher, TensorBoard event watcher, stdlib client, Lightning/HuggingFace/Keras callbacks, TensorBoard/MLflow/W&B/SwanLab imports |
+| **Track** | CSV-directory watcher, TensorBoard event watcher, VisualDL log watcher, stdlib client, Lightning/HuggingFace/Keras/Paddle callbacks, TensorBoard/VisualDL/MLflow/W&B/SwanLab imports |
 | **Visualize** | Per-project panels for lines, scatter, histograms, 3D metric clouds, heatmaps, tables, log tails, images, audio, video, HTML, 3D meshes and molecular structures; the same layout can run as a wall display |
 | **Compare and share** | Multi-run compare with smoothing, log scale, zoom, baseline and URL state; reports with frozen snapshots, public links and standalone HTML export; run-level read grants |
 | **Execute** | Kaggle, local and Slurm adapters, administrator-uploaded adapters, placement by cost/capacity/queue/budget, unattended refill, heartbeat/NaN/divergence health checks with optional auto-cancel |
@@ -124,17 +124,18 @@ spice-monitor project create --org lab --slug exp --name Experiments \
 spice-monitor serve --port 8080 --frontend frontend/build
 ```
 
-Python 3.11 or newer is required. Bun is only needed to build the dashboard; the server never runs Node. `SPICE_MONITOR_DB` moves the SQLite file, which defaults to `./var/monitor.db`. `spice-monitor serve` also starts the directory watcher, the TensorBoard watcher and the ingest routes.
+Python 3.11 or newer is required. Bun is only needed to build the dashboard; the server never runs Node. `SPICE_MONITOR_DB` moves the SQLite file, which defaults to `./var/monitor.db`. `spice-monitor serve` also starts the directory watchers and the ingest routes.
 
 ## Connect your training
 
 | Channel | Training-code change | What it carries |
 | --- | --- | --- |
 | TensorBoard logdir | none | scalars, hparams and `run.json` metadata |
+| VisualDL logdir | none | scalars and hparams from `vdlrecords.*.log` |
 | CSV directory | none | metrics and arbitrary tables |
 | Python client | two lines | remote metrics, media, artifacts and datasets |
-| Framework callbacks | one line | Lightning, HuggingFace and Keras |
-| One-shot imports | none | TensorBoard, MLflow, W&B and SwanLab exports, uploaded through the project's Files page |
+| Framework callbacks | one line | Lightning, HuggingFace, Keras and Paddle |
+| One-shot imports | none | TensorBoard, VisualDL, MLflow, W&B and SwanLab exports, uploaded through the project's Files page |
 | HTTP or MCP | none | every API operation, including agent access |
 
 A project source is ordinary JSON:
@@ -143,9 +144,9 @@ A project source is ordinary JSON:
 {"source": {"type": "event-dir", "dir": "/data/tensorboard"}}
 ```
 
-If the logs live on another machine, upload them from the project's **Files** page first, or connect a Git repository and let the monitor clone the code, configs and small data instead. Each project gets a private workspace under `var/projects/<project id>/files`; use **Watch this folder** to point the existing watcher at a checkout or an upload. The same page imports TensorBoard, W&B, MLflow and SwanLab exports directly from the workspace. Paths are workspace-relative and symbolic links are refused, so a project cannot read outside its own tree. Git pulls are fast-forward only and large data stays in the dataset or artifact registry.
+If the logs live on another machine, upload them from the project's **Files** page first, or connect a Git repository and let the monitor clone the code, configs and small data instead. Each project gets a private workspace under `var/projects/<project id>/files`; use **Watch this folder** to point the existing watcher at a checkout or an upload. The same page imports TensorBoard, VisualDL, W&B, MLflow and SwanLab exports directly from the workspace. Paths are workspace-relative and symbolic links are refused, so a project cannot read outside its own tree. Git pulls are fast-forward only and large data stays in the dataset or artifact registry.
 
-For a non-TensorBoard trainer, the stdlib client is enough:
+For a trainer that writes neither format, the stdlib client is enough:
 
 ```python
 import spice_track
@@ -167,6 +168,7 @@ The client spools points locally and posts them from a background thread, so a t
 
 ```text
 TensorBoard logdir ─┐
+VisualDL logdir ────┤
 CSV directory ──────┤
 HTTP ingest ────────┼──▶ sources ──▶ FastAPI ──▶ SQLite + sha256 blobs
 run.json ───────────┘                    │

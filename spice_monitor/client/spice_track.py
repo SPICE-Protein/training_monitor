@@ -437,10 +437,35 @@ def collect_provenance(cwd: str | None = None) -> dict:
 import json
 import os
 import random
+import secrets
 import time
 import urllib.error
 import urllib.parse
 import urllib.request
+
+def _multipart(fields, files):
+    """Encode form fields and file parts without a third-party library.
+
+    `fields` holds `(name, value)` text pairs; `files` holds
+    `(name, filename, body, content_type)` tuples. The server reads `paths`
+    and `files` in their own order, so sending every text field first keeps
+    `paths[i]` aligned with `files[i]`.
+    """
+    boundary = "----spice" + secrets.token_hex(8)
+    parts = []
+    for name, value in fields:
+        parts.append(f"--{boundary}\r\n"
+                     f'Content-Disposition: form-data; name="{name}"\r\n'
+                     f"\r\n{value}\r\n".encode("utf-8"))
+    for name, filename, body, content_type in files:
+        parts.append(
+            f"--{boundary}\r\n"
+            f'Content-Disposition: form-data; name="{name}"; '
+            f'filename="{filename}"\r\n'
+            f"Content-Type: {content_type}\r\n\r\n".encode("utf-8")
+            + body + b"\r\n")
+    parts.append(f"--{boundary}--\r\n".encode("utf-8"))
+    return boundary, b"".join(parts)
 
 class Reply:
     """The outcome of one request after retries."""
@@ -514,6 +539,33 @@ class SyncTransport:
             "POST", path, opener=lambda: open(file_path, "rb"), params=params,
             headers={"Content-Type": content_type,
                      "Content-Length": str(size)})
+
+    def post_files(self, path: str, files: dict[str, str],
+                   overwrite: bool = True) -> Reply:
+        """Upload several files in one multipart request.
+
+        Keys are workspace-relative destinations and values are local paths.
+        The bodies are read up front, like the package transport: these are
+        logs, and a bytes body works the same on every retry.
+        """
+        if not files:
+            return Reply()
+        fields = [("overwrite", "true" if overwrite else "false")]
+        fields += [("paths", destination) for destination in files]
+        parts = []
+        for destination, local in files.items():
+            try:
+                with open(local, "rb") as handle:
+                    body = handle.read()
+            except OSError:
+                return Reply()
+            parts.append(("files", os.path.basename(local), body,
+                          mime_for(local)))
+        boundary, payload = _multipart(fields, parts)
+        return self._send(
+            "POST", path, data=payload,
+            headers={"Content-Type":
+                     f"multipart/form-data; boundary={boundary}"})
 
     def get_json(self, path: str, params: dict | None = None) -> Reply:
         return self._send("GET", path, params=params)
@@ -813,6 +865,35 @@ class Run:
         reply = self.transport.post_file(self._base + "/artifacts/upload",
                                          path, mime_for(path), query)
         return reply.ok
+
+    def upload_files(self, files: dict[str, str],
+                     overwrite: bool = True) -> bool:
+        """Copy local files into the project workspace.
+
+        Keys are destinations relative to the workspace root (for example
+        `runs/2026-01-02/events.log`), values are local paths. This is how a
+        remote trainer leaves its logdir where the project's source watcher
+        and the importers can read it.
+        """
+        if self.transport is None or not files:
+            return False
+        reply = self.transport.post_files(self._base + "/files/upload",
+                                          files, overwrite)
+        return reply.ok
+
+    def import_path(self, importer: str, path: str,
+                    run: str | None = None) -> bool:
+        """Run a workspace importer (`tensorboard`, `visualdl`, ...).
+
+        `path` is workspace-relative; `run` names the run the importer
+        creates or appends to.
+        """
+        if self.transport is None:
+            return False
+        body = {"importer": importer, "path": path}
+        if run:
+            body["run"] = run
+        return self._post(self._base + "/files/import", body)
 
     def log_dataset(self, name: str, path: str, *, note: str = "",
                     description: str = "") -> bool:

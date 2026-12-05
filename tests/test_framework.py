@@ -99,6 +99,25 @@ def test_keras_callback_logs_one_point_per_epoch(monkeypatch):
     assert run.states == ["finished"]
 
 
+def test_paddle_callback_logs_batches_eval_and_finish(monkeypatch):
+    class Callback:
+        pass
+
+    callbacks = _module("paddle.callbacks", Callback=Callback)
+    paddle = _module("paddle", callbacks=callbacks)
+    monkeypatch.setitem(sys.modules, "paddle", paddle)
+    monkeypatch.setitem(sys.modules, "paddle.callbacks", callbacks)
+    run = FakeRun()
+    callback = framework.paddle_callback(run)
+    callback.on_train_batch_end(0, {"loss": [0.9], "acc": [0.1], "note": "x"})
+    callback.on_epoch_begin(3)
+    callback.on_eval_end({"loss": 0.4, "acc": [0.8]})
+    callback.on_train_end()
+    assert run.points == [(1.0, {"train/loss": 0.9, "train/acc": 0.1}),
+                          (3.0, {"eval/loss": 0.4, "eval/acc": 0.8})]
+    assert run.states == ["finished"]
+
+
 def test_log_config_merges_with_what_init_sent():
     run = spice_track.Run.__new__(spice_track.Run)
     run._base = "/api/v1/projects/p"

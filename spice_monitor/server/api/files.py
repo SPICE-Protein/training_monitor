@@ -249,13 +249,15 @@ async def import_project_files(pid: str, body: FileImportIn, request: Request,
         raise HTTPException(404, "path not found")
     importer = body.importer.strip().lower()
     try:
-        if importer == "tensorboard":
-            from ...sources import tensorboard_import
+        if importer in ("tensorboard", "visualdl"):
+            from ...sources import tensorboard_import, visualdl_import
 
             if not body.run.strip():
                 raise HTTPException(
-                    400, "a TensorBoard import needs a run key")
-            out = await tensorboard_import.import_path(
+                    400, f"a {importer} import needs a run key")
+            module = {"tensorboard": tensorboard_import,
+                      "visualdl": visualdl_import}[importer]
+            out = await module.import_path(
                 conn, pid, body.run.strip(), target)
         elif importer in ("mlflow", "wandb", "swanlab"):
             from ...sources import mlflow_import, swanlab_import, wandb_import

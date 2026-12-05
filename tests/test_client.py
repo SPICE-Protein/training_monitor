@@ -74,6 +74,27 @@ def test_the_single_file_client_registers_logs_and_finishes(tmp_path,
     assert json.loads(heartbeat.data)["state"] == "finished"
 
 
+def test_the_single_file_client_uploads_files_as_multipart(tmp_path,
+                                                           monkeypatch):
+    calls = _capture(monkeypatch)
+    run = spice_track.init(server="http://m", token="t", project="p",
+                           run="r", capture_provenance=False,
+                           spool_dir=str(tmp_path), flush_seconds=60.0)
+    local = tmp_path / "events.log"
+    local.write_bytes(b"abc")
+    assert run.upload_files({"runs/a/events.log": str(local)})
+
+    request = calls[-1]
+    assert request.full_url.endswith("/api/v1/projects/p/files/upload")
+    content_type = request.get_header("Content-type")
+    assert content_type.startswith("multipart/form-data; boundary=")
+    assert b'name="paths"' in request.data
+    assert b"runs/a/events.log" in request.data
+    assert b'name="files"; filename="events.log"' in request.data
+    assert b"abc" in request.data
+    run.finish()
+
+
 def test_the_single_file_client_captures_provenance_by_default(tmp_path,
                                                                monkeypatch):
     _capture(monkeypatch)

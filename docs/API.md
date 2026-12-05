@@ -89,7 +89,7 @@ DELETE /projects/{pid}/git                             forget the link, keep the
 
 Upload takes one or more `files` parts and a matching `paths` field per file. A browser folder picker sends paths such as `run/rank0/events.out.tfevents.1`, so the tree is recreated as one request. Existing files return 409 unless `overwrite=true`. A file is capped at 2 GiB and one batch at 4 GiB. The response is `{files, count, bytes}`.
 
-`files/source` sets the folder field of the chosen source type (the first required field, `dir` or `build_dir`) to the absolute workspace path, so the existing watcher and settings form keep working without knowing where the data directory is. `files/import` runs the TensorBoard, W&B, MLflow or SwanLab importer against a workspace path; `run` is required for TensorBoard.
+`files/source` sets the folder field of the chosen source type (the first required field, `dir` or `build_dir`) to the absolute workspace path, so the existing watcher and settings form keep working without knowing where the data directory is. `files/import` runs the TensorBoard, VisualDL, W&B, MLflow or SwanLab importer against a workspace path; `run` is required for TensorBoard and VisualDL.
 
 A Git sync returns 202 before the clone finishes; poll `GET .../git` until the state is `ready` or `failed`. Only one sync runs per project. The clone uses the monitor's SSH key for `ssh://` and `git@host:path` URLs and works anonymously over `https://`; credentials in a URL are refused. A checkout is depth 1, one branch, no submodules, LFS content skipped, and limited to 1 GiB and 200,000 files. A pull is fast-forward only and refuses a checkout with local changes.
 
@@ -161,7 +161,7 @@ POST /api/v1/sweeps/{sid}/trials/{tid}/launch
 ## Imports
 
 ```text
-POST /api/v1/projects/{pid}/import/tensorboard | /import/mlflow | /import/wandb | /import/swanlab
+POST /api/v1/projects/{pid}/import/tensorboard | /import/visualdl | /import/mlflow | /import/wandb | /import/swanlab
 ```
 
 ## LLM traces and evaluations

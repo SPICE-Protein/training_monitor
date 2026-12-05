@@ -433,8 +433,8 @@
 				}
 			);
 			const units =
-				importer === 'tensorboard'
-					? `${out.files ?? 0} event file${(out.files ?? 0) === 1 ? '' : 's'}`
+				importer === 'tensorboard' || importer === 'visualdl'
+					? `${out.files ?? 0} log file${(out.files ?? 0) === 1 ? '' : 's'}`
 					: `${out.runs ?? 0} run${(out.runs ?? 0) === 1 ? '' : 's'}`;
 			importMsg = `${units}, ${out.points ?? 0} points stored, ${out.skipped ?? 0} already present.`;
 		} catch (err) {
@@ -802,12 +802,13 @@
 			<Label for="importer">Format</Label>
 			<Select id="importer" bind:value={importer}>
 				<option value="tensorboard">TensorBoard events</option>
+				<option value="visualdl">VisualDL logs</option>
 				<option value="wandb">Weights &amp; Biases</option>
 				<option value="mlflow">MLflow</option>
 				<option value="swanlab">SwanLab</option>
 			</Select>
 		</div>
-		{#if importer === 'tensorboard'}
+		{#if importer === 'tensorboard' || importer === 'visualdl'}
 			<div>
 				<Label for="importrun">Run key</Label>
 				<Input id="importrun" bind:value={importRun} placeholder={profile?.placeholders?.import_run ?? 'run-1'} />
@@ -824,7 +825,7 @@
 	{/if}
 	<footer class="mt-4 flex justify-end gap-2">
 		<Button variant="ghost" onclick={() => (importOpen = false)}>Close</Button>
-		<Button onclick={runImport} disabled={busy || (importer === 'tensorboard' && !importRun.trim())}>
+		<Button onclick={runImport} disabled={busy || ((importer === 'tensorboard' || importer === 'visualdl') && !importRun.trim())}>
 			Import
 		</Button>
 	</footer>

@@ -302,6 +302,10 @@ async def cmd_import(args) -> int:
                 from .sources import tensorboard_import
                 out = await tensorboard_import.import_path(
                     conn, project["id"], args.run, args.path)
+            elif args.import_cmd == "visualdl":
+                from .sources import visualdl_import
+                out = await visualdl_import.import_path(
+                    conn, project["id"], args.run, args.path)
             elif args.import_cmd == "mlflow":
                 from .sources import mlflow_import
                 out = await mlflow_import.import_path(conn, project["id"],
@@ -436,6 +440,12 @@ def build_parser() -> argparse.ArgumentParser:
     tb.add_argument("--run", required=True)
     tb.add_argument("--path", required=True,
                     help="an event file or a directory to walk")
+    vdl = isub.add_parser("visualdl",
+                          help="read vdlrecords.*.log scalars")
+    vdl.add_argument("--project", required=True)
+    vdl.add_argument("--run", required=True)
+    vdl.add_argument("--path", required=True,
+                     help="a log file or a directory to walk")
     mf = isub.add_parser("mlflow", help="read an MLflow JSON dump or mlruns dir")
     mf.add_argument("--project", required=True)
     mf.add_argument("--path", required=True)
