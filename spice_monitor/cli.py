@@ -191,8 +191,12 @@ async def cmd_exec(args) -> int:
             spec["overrides"] = {
                 k.strip(): int(v) for k, v in
                 (item.split("=") for item in args.overrides.split(","))}
-        adapter = registry.build(config.get("adapter", "none"),
-                                 config.get("exec") or {})
+        from .compute import accounts as compute_accounts
+        exec_cfg = await compute_accounts.resolve_exec(
+            conn, args.db, config.get("adapter", "none"),
+            config.get("exec") or {})
+        config["exec"] = exec_cfg
+        adapter = registry.build(config.get("adapter", "none"), exec_cfg)
         driver_cls = driver_for(profiles.get(project.get("kind")).driver)
         probe = driver_cls(args.db, project["id"], config, spec,
                            adapter=adapter)

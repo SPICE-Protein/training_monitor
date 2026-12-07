@@ -40,6 +40,12 @@ PUT/DELETE /admin/alerts/{id}
 POST /api/v1/admin/alerts/{id}/test
 GET/PUT /api/v1/admin/smtp
 POST /admin/smtp/test
+GET  /api/v1/admin/compute/accounts          provider logins; never their secrets
+POST /admin/compute/accounts                 {provider, credentials, kind?, label?, check?}
+PATCH/DELETE /admin/compute/accounts/{id}
+POST /admin/compute/accounts/{id}/check
+POST /api/v1/admin/compute/kaggle/login      start OAuth; returns {state, url}
+POST /admin/compute/kaggle/login/{state}     {code, label?}
 ```
 
 ## Profiles and sources

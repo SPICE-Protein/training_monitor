@@ -119,6 +119,27 @@ class SmtpTestIn(BaseModel):
     to: str
 
 
+class ComputeAccountIn(BaseModel):
+    provider: str
+    label: str = ""
+    credentials: str = ""
+    # `auto` detects a KGAT_ token, kaggle.json or a saved OAuth bundle.
+    kind: str = "auto"
+    is_default: bool = False
+    check: bool = True
+
+
+class ComputeAccountPatch(BaseModel):
+    label: str | None = None
+    is_default: bool | None = None
+
+
+class ComputeLoginFinish(BaseModel):
+    code: str
+    label: str = ""
+    is_default: bool = False
+
+
 class TaskIn(BaseModel):
     title: str
     body: str = ""

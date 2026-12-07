@@ -339,6 +339,14 @@ The wizard renders whatever `GET /api/v1/exec/adapters` returns, so a new platfo
 
 Admin → Execution adapters takes one `.py` file and registers it for every project. The file declares a `META` dict (name, label, description, fields in the same shape the built-in adapters use) and an `Adapter` class with `push`, `status`, `output`, `logs` and `cancel`. The server compiles the file, imports it and refuses anything that does not load, so a broken upload never reaches the adapter list. The file lives in `<data dir>/plugins/adapters/` and is imported into the server process with its privileges; treat it as code the administrator would run themselves, not a sandbox.
 
+### Compute accounts
+
+Settings → Compute keeps platform logins for the executor and allows several per provider. Kaggle accepts three forms: **Sign in** runs an OAuth authorization-code flow with PKCE and asks for the verification code Kaggle shows in the browser; **API token** takes the raw `KGAT_…` value from Kaggle → Settings → API; **kaggle.json** takes the legacy username and key pair. The OAuth login stores a refresh token, so the monitor renews access tokens without another sign-in. Colab has no account API: its credential is the browser session, so the page imports cookies for `colab.research.google.com` from a Netscape `cookies.txt`, a Cookie-Editor JSON export or a Playwright `storage_state.json`. Only `google.com` and `googleusercontent.com` cookies are kept; the rest of a full browser export is discarded before it is written. Every account has a Check button that asks the provider who the credential belongs to; the list shows the provider username, the last check and its error.
+
+An account lives in `<data dir>/compute/<id>/`. Kaggle gets a real `HOME` there (`home/.kaggle`), because `kagglesdk` reads `~/.kaggle/credentials.json` through `HOME` and ignores `KAGGLE_CONFIG_DIR` for OAuth. Credential files are written atomically with mode 600 in a 0700 directory, and deleting the account deletes the directory. No route returns a secret.
+
+A project chooses an account with `"account": "<id or label>"` in its `exec` block, or in a placement's `exec`. Empty means the provider's default, shown with a star. With no account at all, the Kaggle adapter keeps reading the server's own `~/.kaggle`, so an existing deployment upgrades without moving anything.
+
 ### The monitor's SSH key
 
 Slurm projects with an `ssh_host` log in with a dedicated ed25519 key under `<data dir>/ssh/`, not the operator's key. Admin → Cluster SSH key shows the public half, says whether it was generated here or imported from a cluster, and offers two ways to make the login node trust the monitor.
@@ -353,7 +361,7 @@ Use Test login afterwards, which runs `ssh -i <key> -o BatchMode=yes <host> true
 
 One job at a time. The executor pushes a session, polls until terminal, collects its output, then asks the project's profile driver what that output means. A job spec uses `targets` for the queue and `max_steps` for the per-target budget; `queue` and `max_episodes` are the older names and still work.
 
-The SPICE driver writes `state/job.json`, versions the state dataset, downloads the session output and merges it. `merge_harvest` refuses a harvest whose `next_episode` is not ahead of the state on disk, and keeps the old `buffer.npz` when the harvest does not carry one. The generic driver has no state directory: a completed session is applied as-is. Kaggle credentials come from the host's `~/.kaggle/kaggle.json`; they are never stored in the database.
+The SPICE driver writes `state/job.json`, versions the state dataset, downloads the session output and merges it. `merge_harvest` refuses a harvest whose `next_episode` is not ahead of the state on disk, and keeps the old `buffer.npz` when the harvest does not carry one. The generic driver has no state directory: a completed session is applied as-is. Kaggle credentials come from the account named in `exec.account`, then the provider default, then the host's own `~/.kaggle` (see [Compute accounts](#compute-accounts)).
 
 Sessions run from the project page (or `spice-monitor exec`). A crashed session raises the `failures` counter the flow sees.
 

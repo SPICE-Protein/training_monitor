@@ -70,10 +70,16 @@ async def _start_runner(app, conn, project: dict, job_id: str) -> None:
     if chosen is not None:
         exec_cfg = chosen.get("exec") or {}
         config["adapter"] = chosen["adapter"]
-        config["exec"] = exec_cfg
         spec["placement"] = chosen.get("label") or chosen["adapter"]
         await jobs_store.save_spec(conn, job_id, spec)
         await conn.commit()
+    from ...compute import accounts as compute_accounts
+    try:
+        exec_cfg = await compute_accounts.resolve_exec(
+            conn, app.state.db_path, config.get("adapter", "none"), exec_cfg)
+    except ValueError as exc:
+        raise RuntimeError(str(exc)) from exc
+    config["exec"] = exec_cfg
     adapter = registry.build(config.get("adapter", "none"), exec_cfg)
     driver_cls = driver_for(profiles.get(project.get("kind")).driver)
     probe = driver_cls(app.state.db_path, project["id"], config, spec,

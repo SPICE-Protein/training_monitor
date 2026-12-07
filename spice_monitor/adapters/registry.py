@@ -22,8 +22,12 @@ SCHEMA = [
     {
         "name": "kaggle",
         "label": "Kaggle kernels",
-        "description": "Credentials come from the host's ~/.kaggle/kaggle.json.",
+        "description": "Credentials come from the host's ~/.kaggle, or from "
+                       "an account managed under Settings → Compute.",
         "fields": [
+            {"name": "account", "label": "Compute account",
+             "type": "account", "provider": "kaggle",
+             "help": "Leave empty for the default Kaggle account."},
             {"name": "kernel_id", "label": "Kernel id", "required": True,
              "placeholder": "owner/kernel"},
             {"name": "kernel_dir", "label": "Kernel directory pushed on start",
@@ -93,7 +97,10 @@ def build(kind: str, config: dict) -> Adapter:
             kernel_dir=config.get("kernel_dir", ""),
             state_dataset=config.get("state_dataset", ""),
             proxy=config.get("proxy", ""),
-            kaggle_bin=config.get("kaggle_bin"))
+            kaggle_bin=config.get("kaggle_bin"),
+            config_dir=config.get("kaggle_config_dir", ""),
+            home=config.get("kaggle_home", ""),
+            username=config.get("account_username", ""))
     if kind == "local":
         return LocalAdapter(
             command=config.get("command", ""),

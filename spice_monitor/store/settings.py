@@ -12,6 +12,7 @@ from __future__ import annotations
 import json
 import time
 
+from sqlalchemy import delete as sql_delete
 from sqlalchemy import select
 from sqlalchemy.dialects.sqlite import insert as sqlite_insert
 
@@ -36,3 +37,8 @@ async def put(conn, key: str, value) -> None:
         index_elements=[Setting.key],
         set_={"value": stmt.excluded.value,
               "updated_at": stmt.excluded.updated_at}))
+
+
+async def drop(conn, key: str) -> None:
+    """Remove a short-lived document, such as a pending OAuth state."""
+    await conn.execute(sql_delete(Setting).where(Setting.key == key))

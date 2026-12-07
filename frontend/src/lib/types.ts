@@ -311,11 +311,34 @@ export type AdminUser = {
 export type AdapterField = {
 	name: string;
 	label: string;
-	type?: 'text' | 'number';
+	type?: 'text' | 'number' | 'account';
+	provider?: string;
 	default?: string | number;
 	placeholder?: string;
 	help?: string;
 	required?: boolean;
+};
+
+export type ComputeAccount = {
+	id: string;
+	provider: 'kaggle' | 'colab';
+	label: string;
+	username: string;
+	is_default: boolean;
+	kind: string;
+	created_at: number;
+	updated_at: number;
+	last_checked_at: number | null;
+	last_status: 'ok' | 'error' | 'unchecked';
+	last_error: string;
+};
+
+export type ComputeAccountSummary = {
+	id: string;
+	provider: string;
+	label: string;
+	username: string;
+	is_default: boolean;
 };
 
 export type AdapterSchema = {

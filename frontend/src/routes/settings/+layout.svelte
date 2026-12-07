@@ -1,6 +1,6 @@
 <script lang="ts">
 	import { page } from '$app/state';
-	import { KeyRound, ShieldCheck, UserRound } from 'lucide-svelte';
+	import { Cpu, KeyRound, ShieldCheck, UserRound } from 'lucide-svelte';
 	import { session } from '#lib/session.svelte';
 	import type { Snippet } from 'svelte';
 
@@ -12,7 +12,10 @@
 		{ href: '/settings', label: 'Account', icon: UserRound },
 		{ href: '/settings/tokens', label: 'API tokens', icon: KeyRound },
 		...(session.user?.is_admin
-			? [{ href: '/settings/admin', label: 'Admin', icon: ShieldCheck }]
+			? [
+					{ href: '/settings/compute', label: 'Compute', icon: Cpu },
+					{ href: '/settings/admin', label: 'Admin', icon: ShieldCheck }
+				]
 			: [])
 	]);
 

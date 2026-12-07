@@ -18,10 +18,21 @@ from .jobs import start_job
 router = APIRouter()
 
 @router.get("/exec/adapters")
-async def exec_adapters(who: rbac.Principal = Depends(principal)):
-    """Every execution adapter and the fields its config needs."""
+async def exec_adapters(who: rbac.Principal = Depends(principal),
+                        conn: AsyncSession = Depends(db)):
+    """Every execution adapter and the fields its config needs.
+
+    Account metadata is included so an adapter's account field can be a
+    select. It carries labels and provider usernames, never a credential.
+    """
     from ...adapters import registry
-    return {"adapters": registry.schema()}
+    from ...compute import accounts as compute_accounts
+    found = await compute_accounts.list_accounts(conn)
+    return {"adapters": registry.schema(),
+            "accounts": [{"id": row["id"], "provider": row["provider"],
+                          "label": row["label"], "username": row["username"],
+                          "is_default": bool(row["is_default"])}
+                         for row in found]}
 
 
 # ----------------------------------------------------------------- placement

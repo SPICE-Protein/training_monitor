@@ -37,23 +37,52 @@ class KaggleAdapter:
 
     def __init__(self, kernel_id: str, kernel_dir: str = "",
                  state_dataset: str = "", proxy: str = "",
-                 kaggle_bin: str | None = None):
+                 kaggle_bin: str | None = None, config_dir: str = "",
+                 home: str = "", username: str = ""):
         self.kernel_id = kernel_id
         self.kernel_dir = kernel_dir
         self.state_dataset = state_dataset
         self.proxy = proxy
+        # A managed account points both HOME and KAGGLE_CONFIG_DIR at its
+        # own directory. The newer Kaggle package reads
+        # `~/.kaggle/credentials.json` through HOME and ignores
+        # KAGGLE_CONFIG_DIR for OAuth, so one of the two is not enough.
+        self.config_dir = config_dir
+        self.home = home
+        self.username = username
         self.kaggle_bin = (kaggle_bin or os.environ.get("KAGGLE_BIN")
                            or shutil.which("kaggle")
                            or os.path.expanduser("~/kvenv/bin/kaggle"))
         self._api = None
 
     # ---------------------------------------------------------- plumbing
+    def _env(self, proxy: bool) -> dict:
+        env = _cli_env(self.proxy, proxy)
+        if self.config_dir:
+            env["KAGGLE_CONFIG_DIR"] = self.config_dir
+        if self.home:
+            env["HOME"] = self.home
+        # `get_access_token_from_env` in kagglesdk looks at the variable or
+        # at ~/.kaggle/access_token, never at KAGGLE_CONFIG_DIR. Passing the
+        # value explicitly is what makes a token account work for the CLI.
+        token_path = os.path.join(self.config_dir, "access_token") \
+            if self.config_dir else ""
+        if token_path and os.path.isfile(token_path):
+            try:
+                with open(token_path, encoding="utf-8") as stream:
+                    token = stream.read().strip()
+            except OSError:
+                token = ""
+            if token:
+                env["KAGGLE_API_TOKEN"] = token
+        return env
+
     def _cli(self, *args: str, check: bool = True, proxy: bool = False):
         if not self.kaggle_bin or not os.path.exists(self.kaggle_bin):
             raise AdapterError("kaggle CLI not found; set KAGGLE_BIN")
         proc = subprocess.run(
             [self.kaggle_bin, *args], text=True, capture_output=True,
-            env=_cli_env(self.proxy, proxy))
+            env=self._env(proxy))
         if check and proc.returncode != 0:
             raise AdapterError(
                 f"kaggle {' '.join(args)} failed: "
@@ -68,7 +97,20 @@ class KaggleAdapter:
         except Exception as exc:  # noqa: BLE001 - fall back to the CLI
             raise AdapterError("kaggle package is not installed") from exc
         api = KaggleApi()
-        api.authenticate()
+        if self.config_dir:
+            # `authenticate()` would read ~/.kaggle, which is the server's
+            # login, not this account's. Fill the instance's values instead
+            # of changing HOME for the whole process.
+            from ..compute import kaggle as login
+            try:
+                values = login.adapter_config(self.config_dir, self.username)
+            except (OSError, ValueError) as exc:
+                raise AdapterError(
+                    f"could not load the Kaggle account: {exc}") from exc
+            api.config_values = {**getattr(api, "config_values", {}), **values}
+            api._authenticated = True
+        else:
+            api.authenticate()
         self._api = api
         return api
 

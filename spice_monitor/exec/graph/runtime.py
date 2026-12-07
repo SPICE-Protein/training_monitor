@@ -365,7 +365,15 @@ class GraphRunner:
         if chosen is not None:
             exec_cfg = chosen.get("exec") or {}
             config["adapter"] = chosen["adapter"]
-            config["exec"] = exec_cfg
+        from ...compute import accounts as compute_accounts
+        try:
+            async with connect(self.db_path) as conn:
+                exec_cfg = await compute_accounts.resolve_exec(
+                    conn, self.db_path, config.get("adapter", "none"),
+                    exec_cfg)
+        except ValueError as exc:
+            raise GraphError(str(exc)) from exc
+        config["exec"] = exec_cfg
         adapter = registry.build(config.get("adapter", "none"), exec_cfg)
         kind = self.project.get("kind") or ""
         driver_cls = driver_for(profiles.get(kind).driver)

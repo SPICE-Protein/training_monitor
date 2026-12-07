@@ -9,7 +9,14 @@
 	import Select from '#lib/components/ui/select.svelte';
 	import Textarea from '#lib/components/ui/textarea.svelte';
 	import { session } from '#lib/session.svelte';
-	import type { AdapterSchema, Org, Profile, Project, SourceSchema } from '#lib/types';
+	import type {
+		AdapterSchema,
+		ComputeAccountSummary,
+		Org,
+		Profile,
+		Project,
+		SourceSchema
+	} from '#lib/types';
 	import { ago } from '#lib/format';
 	import { ArrowRight, FolderPlus, KeyRound, Plus } from 'lucide-svelte';
 
@@ -39,6 +46,7 @@
 	let adapter = $state('none');
 	let execValues = $state<Record<string, string>>({});
 	let adapters = $state<AdapterSchema[]>([]);
+	let accounts = $state<ComputeAccountSummary[]>([]);
 	let profiles = $state<Profile[]>([]);
 	let sourceSchemas = $state<SourceSchema[]>([]);
 	let memberEmail = $state('');
@@ -74,11 +82,14 @@
 	async function loadCatalog() {
 		try {
 			const [a, p, s] = await Promise.all([
-				api.get<{ adapters: AdapterSchema[] }>('/api/v1/exec/adapters'),
+				api.get<{ adapters: AdapterSchema[]; accounts: ComputeAccountSummary[] }>(
+					'/api/v1/exec/adapters'
+				),
 				api.get<{ profiles: Profile[] }>('/api/v1/profiles'),
 				api.get<{ sources: SourceSchema[] }>('/api/v1/sources')
 			]);
 			adapters = a.adapters;
+			accounts = a.accounts ?? [];
 			profiles = p.profiles;
 			sourceSchemas = s.sources;
 		} catch (err) {
@@ -514,14 +525,30 @@
 							<Label for={`exec-${field.name}`}>
 								{field.label}{field.required ? '' : ' (optional)'}
 							</Label>
-							<Input
-								id={`exec-${field.name}`}
-								type={field.type === 'number' ? 'number' : 'text'}
-								placeholder={field.placeholder ?? ''}
-								value={execValues[field.name] ?? ''}
-								oninput={(e) =>
-									(execValues[field.name] = (e.currentTarget as HTMLInputElement).value)}
-							/>
+							{#if field.type === 'account'}
+								<Select
+									id={`exec-${field.name}`}
+									value={execValues[field.name] ?? ''}
+									onchange={(e) =>
+										(execValues[field.name] = (e.currentTarget as HTMLSelectElement).value)}
+								>
+									<option value="">Provider default</option>
+									{#each accounts.filter((item) => !field.provider || item.provider === field.provider) as account (account.id)}
+										<option value={account.id}>
+											{account.label}{account.username ? ` — ${account.username}` : ''}
+										</option>
+									{/each}
+								</Select>
+							{:else}
+								<Input
+									id={`exec-${field.name}`}
+									type={field.type === 'number' ? 'number' : 'text'}
+									placeholder={field.placeholder ?? ''}
+									value={execValues[field.name] ?? ''}
+									oninput={(e) =>
+										(execValues[field.name] = (e.currentTarget as HTMLInputElement).value)}
+								/>
+							{/if}
 							{#if field.help}
 								<p class="mt-1.5 text-[11px] text-muted-foreground">{field.help}</p>
 							{/if}
