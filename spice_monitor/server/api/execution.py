@@ -140,13 +140,17 @@ async def job_action(job_id: str, body: ActionIn, request: Request,
     if body.action != "cancel":
         raise HTTPException(400, "only cancel is supported")
     config = project["config"]
+    note = ""
     try:
         from ...adapters import registry
         adapter = registry.build(config.get("adapter", "none"),
                                  config.get("exec") or {})
         await asyncio.to_thread(adapter.cancel)
     except Exception as exc:  # noqa: BLE001
-        raise HTTPException(400, f"cancel failed: {exc}") from exc
-    await jobs_store.cancel(conn, job_id)
+        # The job row is the stop signal the executor polls, so a platform
+        # without a cancel endpoint (Kaggle) must not leave the job running.
+        # Record why its session may outlive the job instead of refusing.
+        note = f"platform session not stopped: {exc}"
+    await jobs_store.cancel(conn, job_id, note)
     await conn.commit()
-    return {"ok": True}
+    return {"ok": True, "note": note}

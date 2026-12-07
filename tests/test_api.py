@@ -7,10 +7,12 @@ import time
 import pytest
 from fastapi.testclient import TestClient
 
+from spice_monitor.adapters import registry
+from spice_monitor.adapters.base import AdapterError
 from spice_monitor.auth.passwords import hash_password
 from spice_monitor.server.app import create_app
 from spice_monitor.store.db import init_sync
-from spice_monitor.store.models import FlowRun, RunTable, User
+from spice_monitor.store.models import ExecJob, FlowRun, RunTable, User
 
 from sync_store import add
 
@@ -630,3 +632,41 @@ def test_compare_series_returns_several_runs_and_respects_the_project(client):
     leaked = client.get(f"/api/v1/projects/{other['id']}/series",
                         params={"runs": ids[0]}).json()
     assert leaked["runs"] == []
+
+
+def test_cancel_stops_the_job_when_the_platform_cannot_cancel(tmp_path,
+                                                              monkeypatch):
+    """Kaggle has no cancel endpoint; the job row must still end.
+
+    The executor polls the row rather than the platform, so a refused adapter
+    cancel cannot leave a job running and retrying sessions.
+    """
+    db_path = str(tmp_path / "m.db")
+    init_sync(db_path)
+    _seed(db_path, "root@x", "root", admin=1)
+    app = create_app(db_path, frontend_dir=str(tmp_path / "nofront"),
+                     watch=False)
+    with TestClient(app) as c:
+        _login(c, "root@x")
+        org = c.post("/api/v1/orgs", json={"slug": "lab", "name": "Lab"}).json()
+        made = c.post("/api/v1/projects", json={
+            "org_id": org["id"], "slug": "posttrain", "name": "Posttrain",
+            "config": {"adapter": "kaggle", "exec": {}}})
+        assert made.status_code == 201, made.text
+        pid = made.json()["id"]
+        now = time.time()
+        add(db_path, ExecJob, id="j1", project_id=pid, spec="{}",
+            state="running", created_at=now, updated_at=now)
+
+        class NoCancel:
+            def cancel(self, external_id=""):
+                raise AdapterError("the platform has no cancel endpoint")
+
+        monkeypatch.setattr(registry, "build", lambda *a, **k: NoCancel())
+        out = c.post("/api/v1/exec/jobs/j1/actions", json={"action": "cancel"})
+        assert out.status_code == 200, out.text
+        assert "no cancel endpoint" in out.json()["note"]
+
+        job = c.get("/api/v1/exec/jobs/j1").json()["job"]
+        assert job["state"] == "canceled"
+        assert "no cancel endpoint" in job["error"]
