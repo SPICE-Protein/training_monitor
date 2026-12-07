@@ -233,11 +233,16 @@
 				field.type === 'number' ? Number(raw) : field.type === 'bool' ? raw === 'true' : raw;
 		}
 		if (adapter !== 'none') {
-			const exec: Record<string, string | number> = {};
+			const exec: Record<string, string | number | boolean> = {};
 			for (const field of adapterFields) {
 				const raw = (execValues[field.name] ?? '').trim();
 				if (!raw) continue;
-				exec[field.name] = field.type === 'number' ? Number(raw) : raw;
+				exec[field.name] =
+					field.type === 'number'
+						? Number(raw)
+						: field.type === 'bool'
+							? raw === 'true'
+							: raw;
 			}
 			config.exec = exec;
 		}
@@ -538,6 +543,27 @@
 											{account.label}{account.username ? ` — ${account.username}` : ''}
 										</option>
 									{/each}
+								</Select>
+							{:else if field.type === 'select'}
+								<Select
+									id={`exec-${field.name}`}
+									value={execValues[field.name] ?? ''}
+									onchange={(e) =>
+										(execValues[field.name] = (e.currentTarget as HTMLSelectElement).value)}
+								>
+									{#each field.options ?? [] as option (option)}
+										<option value={option}>{option || 'Default'}</option>
+									{/each}
+								</Select>
+							{:else if field.type === 'bool'}
+								<Select
+									id={`exec-${field.name}`}
+									value={execValues[field.name] ?? 'false'}
+									onchange={(e) =>
+										(execValues[field.name] = (e.currentTarget as HTMLSelectElement).value)}
+								>
+									<option value="false">no</option>
+									<option value="true">yes</option>
 								</Select>
 							{:else}
 								<Input

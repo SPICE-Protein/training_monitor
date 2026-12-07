@@ -13,9 +13,18 @@ import os
 
 from . import plugins
 from .base import Adapter, AdapterError
+from .colab import ColabAdapter
 from .kaggle import KaggleAdapter
 from .local import LocalAdapter
 from .slurm import SlurmAdapter
+
+
+def _bool(value, default: bool = False) -> bool:
+    if value in (None, ""):
+        return default
+    if isinstance(value, bool):
+        return value
+    return str(value).strip().lower() in ("1", "true", "yes", "on")
 
 SCHEMA = [
     {"name": "none", "label": "None (watch only)", "fields": []},
@@ -38,6 +47,46 @@ SCHEMA = [
              "type": "number", "default": 10.5},
             {"name": "proxy", "label": "Proxy for dataset uploads",
              "placeholder": "http://proxy:3128"},
+        ],
+    },
+    {
+        "name": "colab",
+        "label": "Google Colab runtime",
+        "description": "Grabs a runtime through the official Colab API, "
+                       "uploads the project tarball and runs the command in "
+                       "a kernel. Free accounts get T4s when capacity is "
+                       "available; a failed grab is retried by the flow.",
+        "fields": [
+            {"name": "account", "label": "Compute account",
+             "type": "account", "provider": "colab",
+             "help": "Leave empty for the default Colab account."},
+            {"name": "accelerator", "label": "Accelerator",
+             "type": "select", "default": "auto",
+             "options": ["auto", "T4", "L4", "A100", "H100", "G4", "CPU",
+                         "TPU"],
+             "help": "auto tries every eligible GPU in preference order."},
+            {"name": "shape", "label": "Shape", "type": "select",
+             "default": "", "options": ["", "standard", "highmem"],
+             "help": "Empty accepts the shape the spec lists."},
+            {"name": "command", "label": "Command", "required": True,
+             "placeholder": "python train.py --steps $SPICE_MAX_STEPS",
+             "help": "SPICE_RUN_KEY, SPICE_MAX_STEPS and SPICE_MAX_HOURS "
+                     "are set in the environment."},
+            {"name": "setup", "label": "Setup before the command",
+             "placeholder": "pip install -r requirements.txt"},
+            {"name": "upload_dir", "label": "Directory to upload",
+             "placeholder": "the Git workspace build directory",
+             "help": "Empty uses the project's source build directory."},
+            {"name": "output_dir", "label": "Remote output directory",
+             "default": ".", "help": "Relative to the uploaded directory."},
+            {"name": "output_pattern", "label": "Output pattern",
+             "placeholder": "*.json"},
+            {"name": "grab_minutes", "label": "Grab timeout (minutes)",
+             "type": "number", "default": 15},
+            {"name": "max_upload_mb", "label": "Upload limit (MiB)",
+             "type": "number", "default": 64},
+            {"name": "keep_runtime", "label": "Keep the runtime afterwards",
+             "type": "bool", "default": "false"},
         ],
     },
     {
@@ -101,6 +150,21 @@ def build(kind: str, config: dict) -> Adapter:
             config_dir=config.get("kaggle_config_dir", ""),
             home=config.get("kaggle_home", ""),
             username=config.get("account_username", ""))
+    if kind == "colab":
+        return ColabAdapter(
+            credentials=config.get("colab_credentials", ""),
+            command=config.get("command", ""),
+            upload_dir=config.get("upload_dir", ""),
+            project_build_dir=config.get("project_build_dir", ""),
+            work_dir=config.get("work_dir", "_spice"),
+            output_dir=config.get("output_dir", "."),
+            output_pattern=config.get("output_pattern", ""),
+            accelerator=config.get("accelerator", "auto"),
+            shape=config.get("shape", ""),
+            grab_minutes=config.get("grab_minutes", 15),
+            setup=config.get("setup", ""),
+            keep_runtime=_bool(config.get("keep_runtime")),
+            max_upload_mb=config.get("max_upload_mb", 64))
     if kind == "local":
         return LocalAdapter(
             command=config.get("command", ""),

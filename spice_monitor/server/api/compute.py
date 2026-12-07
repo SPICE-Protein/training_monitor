@@ -19,7 +19,8 @@ from ...compute import accounts, colab, kaggle
 from ...store import audit as audit_store
 from ...store import settings as settings_store
 from .access import _admin, db
-from .schemas import ComputeAccountIn, ComputeAccountPatch, ComputeLoginFinish
+from .schemas import (
+    ComputeAccountIn, ComputeAccountPatch, ComputeLoginFinish, ComputeLoginStart)
 
 router = APIRouter()
 
@@ -39,7 +40,40 @@ async def _check(provider: str, path: str) -> tuple[bool, str, str]:
 def _credential_path(db_path: str, account: dict) -> str:
     if account["provider"] == "kaggle":
         return accounts.kaggle_config_dir(db_path, account["id"])
-    return accounts.colab_state_path(db_path, account["id"])
+    return accounts.colab_credentials_path(db_path, account["id"])
+
+
+async def _start_login(conn, provider: str, quota_project: str = "") -> dict:
+    """Mint a sign-in URL and keep its pending state in the settings table.
+
+    A restart between opening the page and pasting the code must not lose a
+    login the user just completed in the browser, so the pending state is
+    stored rather than held in process memory.
+    """
+    pending: dict = {"created_at": time.time()}
+    if provider == "kaggle":
+        state, verifier, url = kaggle.start_login()
+        pending["verifier"] = verifier
+    else:
+        quota = (quota_project or "").strip()
+        if not quota:
+            raise HTTPException(
+                400, "enter the Google Cloud project id before signing in")
+        state, verifier, redirect_uri, url = colab.start_login()
+        pending.update(verifier=verifier, redirect_uri=redirect_uri,
+                       quota_project=quota)
+    await settings_store.put(conn, f"compute-login:{state}", pending)
+    await conn.commit()
+    return {"state": state, "url": url, "expires_in": LOGIN_TTL}
+
+
+async def _pending_login(conn, state: str) -> dict:
+    pending = await settings_store.get(conn, f"compute-login:{state}")
+    if not isinstance(pending, dict):
+        raise HTTPException(400, "this sign-in is unknown; start again")
+    if time.time() - float(pending.get("created_at") or 0) > LOGIN_TTL:
+        raise HTTPException(400, "this sign-in expired; start again")
+    return pending
 
 
 async def _verify(conn, db_path: str, account: dict) -> tuple[dict, dict]:
@@ -72,7 +106,7 @@ async def create_compute_account(body: ComputeAccountIn, request: Request,
                 kaggle.prepare_text, body.credentials, body.kind or "auto")
         else:
             prepared = await asyncio.to_thread(
-                colab.prepare_text, body.credentials)
+                colab.prepare_text, body.credentials, body.quota_project)
     except ValueError as exc:
         raise HTTPException(400, str(exc)) from exc
 
@@ -141,55 +175,88 @@ async def check_compute_account(account_id: str, request: Request,
             "check": check}
 
 
-# ------------------------------------------------------------ Kaggle OAuth
-@router.post("/admin/compute/kaggle/login")
-async def start_kaggle_login(who: rbac.Principal = Depends(_admin),
-                             conn: AsyncSession = Depends(db)):
-    """Mint an authorization URL and keep its PKCE verifier for the callback.
-
-    The state lives in the settings table rather than in process memory: a
-    restart between opening the page and pasting the code must not lose a
-    login the user just completed in the browser.
-    """
-    state, verifier, url = kaggle.start_login()
-    await settings_store.put(conn, f"compute-login:{state}", {
-        "verifier": verifier, "created_at": time.time()})
-    await conn.commit()
-    return {"state": state, "url": url, "expires_in": LOGIN_TTL}
-
-
-@router.post("/admin/compute/kaggle/login/{state}")
-async def finish_kaggle_login(state: str, body: ComputeLoginFinish,
-                              request: Request,
+# ----------------------------------------------------------- provider OAuth
+@router.post("/admin/compute/{provider}/login")
+async def start_compute_login(provider: str,
+                              body: ComputeLoginStart | None = None,
                               who: rbac.Principal = Depends(_admin),
                               conn: AsyncSession = Depends(db)):
-    key = f"compute-login:{state}"
-    pending = await settings_store.get(conn, key)
-    if not isinstance(pending, dict):
-        raise HTTPException(400, "this sign-in is unknown; start again")
-    age = time.time() - float(pending.get("created_at") or 0)
-    if age > LOGIN_TTL:
-        await settings_store.drop(conn, key)
-        await conn.commit()
-        raise HTTPException(400, "this sign-in expired; start again")
+    provider = provider.strip().lower()
+    if provider not in accounts.PROVIDERS:
+        raise HTTPException(404, f"unknown provider {provider!r}")
     try:
-        prepared = await asyncio.to_thread(
-            kaggle.exchange, body.code, pending.get("verifier") or "")
+        return await _start_login(
+            conn, provider, body.quota_project if body else "")
+    except ValueError as exc:
+        raise HTTPException(400, str(exc)) from exc
+
+
+@router.get("/admin/compute/{provider}/login/{state}")
+async def compute_login_status(provider: str, state: str,
+                               who: rbac.Principal = Depends(_admin),
+                               conn: AsyncSession = Depends(db)):
+    provider = provider.strip().lower()
+    if provider not in accounts.PROVIDERS:
+        raise HTTPException(404, f"unknown provider {provider!r}")
+    if provider != "colab":
+        return {"status": "manual"}
+    await _pending_login(conn, state)
+    return colab.callback_status(state)
+
+
+@router.post("/admin/compute/{provider}/login/{state}")
+async def finish_compute_login(provider: str, state: str,
+                               body: ComputeLoginFinish, request: Request,
+                               who: rbac.Principal = Depends(_admin),
+                               conn: AsyncSession = Depends(db)):
+    provider = provider.strip().lower()
+    if provider not in accounts.PROVIDERS:
+        raise HTTPException(404, f"unknown provider {provider!r}")
+    pending = await _pending_login(conn, state)
+    try:
+        if provider == "kaggle":
+            prepared = await asyncio.to_thread(
+                kaggle.exchange, body.code, pending.get("verifier") or "")
+        else:
+            pasted = (body.code or "").strip()
+            if pasted:
+                await asyncio.to_thread(colab.drop_login, state)
+                code = pasted
+            else:
+                seen = colab.callback_status(state)
+                if seen.get("status") == "error":
+                    raise HTTPException(
+                        400, seen.get("detail") or "Google refused the sign-in")
+                code = await asyncio.to_thread(colab.take_code, state)
+            if not code:
+                raise HTTPException(
+                    400, "Google has not returned to the monitor yet; finish "
+                         "the sign-in in the browser or paste the code")
+            quota = (body.quota_project or pending.get("quota_project")
+                     or "").strip()
+            prepared = await asyncio.to_thread(
+                colab.exchange, code, quota, pending.get("verifier") or "",
+                pending.get("redirect_uri") or "")
     except ValueError as exc:
         raise HTTPException(400, str(exc)) from exc
 
     db_path = _db_path(request)
     account = await accounts.create(
-        conn, db_path, "kaggle", prepared, label=body.label,
+        conn, db_path, provider, prepared, label=body.label,
         is_default=body.is_default)
-    await accounts.mark_check(conn, account["id"], True,
-                              "signed in with Kaggle OAuth",
-                              prepared.username)
-    account = await accounts.get(conn, account["id"])
-    await settings_store.drop(conn, key)
+    if provider == "kaggle":
+        # The token exchange already proves the login; the first real check
+        # would only repeat the same call the adapter makes at job time.
+        detail = "signed in with Kaggle OAuth"
+        await accounts.mark_check(conn, account["id"], True, detail,
+                                  prepared.username)
+        account = await accounts.get(conn, account["id"])
+        check = {"ok": True, "detail": detail}
+    else:
+        account, check = await _verify(conn, db_path, account)
+    await settings_store.drop(conn, f"compute-login:{state}")
     await audit_store.write(
         conn, who.user_id, "compute.account_create", account["id"],
-        {"provider": "kaggle", "label": account["label"], "kind": "oauth"})
+        {"provider": provider, "label": account["label"], "kind": "oauth"})
     await conn.commit()
-    return {"account": accounts.public(db_path, account),
-            "check": {"ok": True, "detail": "signed in with Kaggle OAuth"}}
+    return {"account": accounts.public(db_path, account), "check": check}

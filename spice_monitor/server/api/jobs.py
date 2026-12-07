@@ -79,13 +79,17 @@ async def _start_runner(app, conn, project: dict, job_id: str) -> None:
             conn, app.state.db_path, config.get("adapter", "none"), exec_cfg)
     except ValueError as exc:
         raise RuntimeError(str(exc)) from exc
+    build = (config.get("source") or {}).get("build_dir") or ""
+    if build:
+        # A Colab adapter uploads the source build directory when the project
+        # names no explicit `upload_dir`.
+        exec_cfg["project_build_dir"] = build
     config["exec"] = exec_cfg
     adapter = registry.build(config.get("adapter", "none"), exec_cfg)
     driver_cls = driver_for(profiles.get(project.get("kind")).driver)
     probe = driver_cls(app.state.db_path, project["id"], config, spec,
                        adapter=adapter)
     state_dir = probe.state_dir()
-    build = (config.get("source") or {}).get("build_dir") or ""
     store = for_session(
         adapter, state_dir,
         os.path.join(build, "state_pkg") if build else "")

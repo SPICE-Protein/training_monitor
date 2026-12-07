@@ -125,6 +125,8 @@ class ComputeAccountIn(BaseModel):
     credentials: str = ""
     # `auto` detects a KGAT_ token, kaggle.json or a saved OAuth bundle.
     kind: str = "auto"
+    # Colab refuses user credentials without a Google Cloud quota project.
+    quota_project: str = ""
     is_default: bool = False
     check: bool = True
 
@@ -134,9 +136,14 @@ class ComputeAccountPatch(BaseModel):
     is_default: bool | None = None
 
 
+class ComputeLoginStart(BaseModel):
+    quota_project: str = ""
+
+
 class ComputeLoginFinish(BaseModel):
-    code: str
+    code: str = ""
     label: str = ""
+    quota_project: str = ""
     is_default: bool = False
 
 
@@ -330,6 +337,41 @@ class ArtifactPromoteIn(BaseModel):
 class ArtifactLinkIn(BaseModel):
     run: str
     role: str = "output"
+
+
+class ArtifactPresignIn(BaseModel):
+    filename: str = ""
+    mime: str = ""
+
+
+class ArtifactUploadStartIn(BaseModel):
+    filename: str = ""
+    mime: str = ""
+    size: int | None = None
+
+
+class StorageS3In(BaseModel):
+    bucket: str = ""
+    prefix: str = "artifacts/"
+    region: str = ""
+    endpoint: str = ""
+    access_key: str = ""
+    # None keeps the stored secret; an empty string clears it.
+    secret_key: str | None = None
+    path_style: bool = True
+
+
+class StorageHfIn(BaseModel):
+    repo_id: str = ""
+    repo_type: str = "dataset"
+    prefix: str = "artifacts/"
+    token: str | None = None
+
+
+class StorageIn(BaseModel):
+    backend: str = "local"
+    s3: StorageS3In = Field(default_factory=StorageS3In)
+    hf: StorageHfIn = Field(default_factory=StorageHfIn)
 
 
 class ReportIn(BaseModel):

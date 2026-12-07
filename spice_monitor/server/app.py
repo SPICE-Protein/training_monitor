@@ -107,11 +107,12 @@ def create_app(db_path: str, frontend_dir: str | None = None,
             path = request.url.path
             if path.startswith("/api/") and not request.headers.get("Authorization"):
                 ctype = request.headers.get("content-type", "")
-                # The artifact upload takes raw bytes so the client stays
-                # stdlib-only, and SameSite=Lax already keeps a cross-site
-                # form from carrying the session cookie. Skip the content
-                # type check for that one path.
-                upload = path.endswith("/artifacts/upload")
+                # The artifact upload and its chunk route take raw bytes so
+                # the client stays stdlib-only, and SameSite=Lax already keeps
+                # a cross-site form from carrying the session cookie. Skip the
+                # content type check for those paths.
+                upload = (path.endswith("/artifacts/upload")
+                          or "/artifacts/uploads/" in path)
                 if not upload and not (ctype.startswith("application/json")
                                        or ctype.startswith("multipart/form-data")):
                     return JSONResponse(

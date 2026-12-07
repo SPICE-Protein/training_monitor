@@ -18,6 +18,9 @@ dependencies = [
 ]
 
 [project.optional-dependencies]
+colab = ["websocket-client>=1.6"]
+s3 = ["boto3>=1.34"]
+hf = ["huggingface_hub>=0.24"]
 kaggle = ["kaggle>=1.6"]
 tensorboard = ["tensorboard>=2.15"]
 lua = ["lupa>=2"]

@@ -20,6 +20,7 @@ from dataclasses import asdict, dataclass, field
 # claim more than its adapter implements.
 DEFAULT_CAPABILITIES = {
     "none": frozenset(),
+    "colab": frozenset({"push", "status", "output", "logs", "cancel"}),
     "kaggle": frozenset({"push", "status", "output", "logs", "state"}),
     "local": frozenset({"push", "status", "output", "logs"}),
     "slurm": frozenset({"push", "status", "output", "logs", "cancel"}),

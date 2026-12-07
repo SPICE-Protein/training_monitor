@@ -311,8 +311,9 @@ export type AdminUser = {
 export type AdapterField = {
 	name: string;
 	label: string;
-	type?: 'text' | 'number' | 'account';
+	type?: 'text' | 'number' | 'account' | 'select' | 'bool';
 	provider?: string;
+	options?: string[];
 	default?: string | number;
 	placeholder?: string;
 	help?: string;

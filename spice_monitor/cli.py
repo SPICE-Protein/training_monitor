@@ -195,12 +195,14 @@ async def cmd_exec(args) -> int:
         exec_cfg = await compute_accounts.resolve_exec(
             conn, args.db, config.get("adapter", "none"),
             config.get("exec") or {})
+        build = (config.get("source") or {}).get("build_dir", "")
+        if build:
+            exec_cfg["project_build_dir"] = build
         config["exec"] = exec_cfg
         adapter = registry.build(config.get("adapter", "none"), exec_cfg)
         driver_cls = driver_for(profiles.get(project.get("kind")).driver)
         probe = driver_cls(args.db, project["id"], config, spec,
                            adapter=adapter)
-        build = (config.get("source") or {}).get("build_dir", "")
         store = for_session(
             adapter, probe.state_dir(),
             os.path.join(build, "state_pkg") if build else "")

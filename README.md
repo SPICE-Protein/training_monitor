@@ -36,7 +36,7 @@ One run can be a language-model fine-tune, a diffusion job, a protein design lin
 Start with the files a trainer already writes: TensorBoard events, VisualDL records, CSVs, a `run.json`. STM reads them in place, then keeps going into execution.
 
 - **Zero-code ingestion.** TensorBoard event files, VisualDL records and CSV directories are read in place. The training process needs no package, no token and no network call.
-- **One process, one file.** FastAPI, the watchers, the executor and the schedulers run in one process over SQLite in WAL mode. Media and artifacts are content-addressed files beside the database. There is no Postgres, Redis, queue or object store to operate.
+- **One process, one file.** FastAPI, the watchers, the executor and the schedulers run in one process over SQLite in WAL mode. Media and artifacts are content-addressed files beside the database by default; artifact uploads can move to an S3-compatible bucket or a Hugging Face repository. There is no Postgres, Redis or queue to operate.
 - **Tracking continues into execution.** A project can place and run its next session on Kaggle, a workstation or Slurm, then choose the next step from the session's output.
 - **Built for a lab.** Organisations, projects, run-level shares, OIDC, SCIM, audit, alerts and a project board are in the same build.
 - **Open formats, open source.** TensorBoard, VisualDL, MLflow, W&B and SwanLab imports, a documented HTTP API and MCP tools. AGPL-3.0-or-later, with a commercial license for closed deployments.
@@ -48,7 +48,7 @@ Start with the files a trainer already writes: TensorBoard events, VisualDL reco
 | **Track** | CSV-directory watcher, TensorBoard event watcher, VisualDL log watcher, stdlib client, Lightning/HuggingFace/Keras/Paddle callbacks, TensorBoard/VisualDL/MLflow/W&B/SwanLab imports |
 | **Visualize** | Per-project panels for lines, scatter, histograms, 3D metric clouds, heatmaps, tables, log tails, images, audio, video, HTML, 3D meshes and molecular structures; the same layout can run as a wall display |
 | **Compare and share** | Multi-run compare with smoothing, log scale, zoom, baseline and URL state; reports with frozen snapshots, public links and standalone HTML export; run-level read grants |
-| **Execute** | Kaggle, local and Slurm adapters, managed multi-account Kaggle and Colab logins, administrator-uploaded adapters, placement by cost/capacity/queue/budget, unattended refill, heartbeat/NaN/divergence health checks with optional auto-cancel |
+| **Execute** | Kaggle, Google Colab, local and Slurm adapters, managed multi-account Kaggle and Colab logins, administrator-uploaded adapters, placement by cost/capacity/queue/budget, unattended refill, heartbeat/NaN/divergence health checks with optional auto-cancel |
 | **Progress** | Flows after `session.done`, `session.failed`, `run.finished` or a health finding; run DAGs over run/session/eval/state nodes; grid, random and Bayesian sweeps with early stop, live pruning, successive halving and Optuna/Ray/external suggesters |
 | **Govern** | Organisation and project roles, scoped API tokens, OIDC, SCIM 2.0, audit trail, alerts to webhook/email/Slack/Discord/Teams/Telegram/ntfy/Gotify/Feishu/DingTalk/WeCom, project board |
 | **Assets** | Per-project file workspace with folder upload, Git-backed repository sync, browsing, zip download, logdir selection and in-place imports; dataset versions with exact file manifests and diffs; artifact versions with sha256, aliases, lifecycle stages, promotion gates, lineage and cross-project links |
@@ -186,12 +186,13 @@ STM runs one lab per instance. If you need many independent tenants, run one ins
 
 The same project can place and run the next session, then decide what to do with the result.
 
-- **Adapters.** Kaggle kernels, local processes and Slurm jobs are built in. An administrator can upload another adapter as a single Python file; it is imported into the server process, so treat it as trusted code.
+- **Adapters.** Kaggle kernels, Google Colab runtimes, local processes and Slurm jobs are built in. Colab sessions grab a runtime through the official API, upload a tarball and run the command in a kernel; the runtime is released after outputs are collected. An administrator can upload another adapter as a single Python file; it is imported into the server process, so treat it as trusted code.
 - **Placement.** A project lists candidates with capacity, queue, cost and session limit. The API ranks the ones that can take a session within budget, and refuses rather than silently falling back when nothing fits.
 - **Refill.** An opted-in project keeps its queue moving without someone at the keyboard. A failed or canceled job waits for a person instead of being retried on a timer.
 - **Flows.** A flow runs on `session.done`, `session.failed`, `run.finished` or `manual`, evaluates conditions and Lua steps, and returns one decision. The executor applies it once. Runs can be dry-run and replayed against saved context.
 - **Run DAGs.** A run DAG lays out run, session, eval, state, condition, merge and note nodes. It supports retries, cancellation and restart recovery. There is deliberately no arbitrary shell or Python node.
 - **Sweeps.** Grid, random and built-in Bayesian search; early stop, live pruning and successive halving; Optuna, Ray Tune and external commands through a project-owned suggester.
+- **Artifact storage.** Local disk by default; an S3-compatible bucket or Hugging Face repository otherwise. S3 uploads are signed so a checkpoint goes straight from the training client or browser to the bucket, and other backends take 16 MiB chunks, so either way a request limit in front of the monitor does not cap the file size. Every URI keeps the backend it was written to.
 
 A placement block is small enough to keep in project config:
 

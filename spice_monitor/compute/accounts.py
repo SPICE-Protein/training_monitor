@@ -5,11 +5,13 @@
 A project names an account by id or label in `exec.account`. When it names
 none, the provider's default account is used; when there is no account at
 all, the adapter keeps its old behaviour and reads the host's own login
-(`~/.kaggle`, a browser profile). That fallback is what lets an existing
-deployment upgrade without being forced to move its credentials.
+(`~/.kaggle`, Application Default Credentials). That fallback is what lets
+an existing deployment upgrade without being forced to move its
+credentials.
 """
 from __future__ import annotations
 
+import json
 import os
 import shutil
 import tempfile
@@ -30,7 +32,7 @@ PROVIDERS = ("kaggle", "colab")
 KAGGLE_JSON = "home/.kaggle/kaggle.json"
 KAGGLE_TOKEN = "home/.kaggle/access_token"
 KAGGLE_OAUTH = "home/.kaggle/credentials.json"
-COLAB_STATE = "colab/storage_state.json"
+COLAB_CREDENTIALS = "colab/credentials.json"
 
 
 @dataclass
@@ -58,8 +60,8 @@ def kaggle_config_dir(db_path: str, account_id: str) -> str:
     return os.path.join(kaggle_home(db_path, account_id), ".kaggle")
 
 
-def colab_state_path(db_path: str, account_id: str) -> str:
-    return os.path.join(account_dir(db_path, account_id), COLAB_STATE)
+def colab_credentials_path(db_path: str, account_id: str) -> str:
+    return os.path.join(account_dir(db_path, account_id), COLAB_CREDENTIALS)
 
 
 def _private_dir(path: str) -> None:
@@ -98,8 +100,16 @@ def kind_of(db_path: str, account: dict) -> str:
         if os.path.isfile(os.path.join(folder, KAGGLE_JSON)):
             return "key"
     elif account["provider"] == "colab":
-        if os.path.isfile(os.path.join(folder, COLAB_STATE)):
-            return "cookies"
+        path = os.path.join(folder, COLAB_CREDENTIALS)
+        if os.path.isfile(path):
+            try:
+                with open(path, encoding="utf-8") as stream:
+                    stored = json.load(stream)
+            except (OSError, ValueError):
+                return "oauth"
+            method = str(stored.get("method") or "") if isinstance(
+                stored, dict) else ""
+            return method if method in ("oauth", "adc") else "oauth"
     return ""
 
 
@@ -146,8 +156,7 @@ async def find(conn, which: str, provider: str = "") -> dict | None:
     """An account by id first, then by label.
 
     The label path is checked against the provider the adapter belongs to,
-    so a mislabelled account cannot silently hand Kaggle a browser cookie
-    jar.
+    so a mislabelled account cannot silently hand Kaggle a Colab credential.
     """
     which = (which or "").strip()
     if not which:
@@ -330,5 +339,6 @@ async def resolve_exec(conn, db_path: str, provider: str,
         out["kaggle_home"] = kaggle_home(db_path, account["id"])
         out["kaggle_config_dir"] = kaggle_config_dir(db_path, account["id"])
     else:
-        out["colab_state"] = colab_state_path(db_path, account["id"])
+        out["colab_credentials"] = colab_credentials_path(
+            db_path, account["id"])
     return out

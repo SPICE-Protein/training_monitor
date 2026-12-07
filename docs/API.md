@@ -40,12 +40,15 @@ PUT/DELETE /admin/alerts/{id}
 POST /api/v1/admin/alerts/{id}/test
 GET/PUT /api/v1/admin/smtp
 POST /admin/smtp/test
+GET/PUT /api/v1/admin/storage                artifact backend; secrets never returned
+POST /admin/storage/test                     write/read/remove a probe object
 GET  /api/v1/admin/compute/accounts          provider logins; never their secrets
-POST /admin/compute/accounts                 {provider, credentials, kind?, label?, check?}
+POST /admin/compute/accounts                 {provider, credentials, kind?, quota_project?, label?, check?}
 PATCH/DELETE /admin/compute/accounts/{id}
 POST /admin/compute/accounts/{id}/check
-POST /api/v1/admin/compute/kaggle/login      start OAuth; returns {state, url}
-POST /admin/compute/kaggle/login/{state}     {code, label?}
+POST /api/v1/admin/compute/{provider}/login  start OAuth; returns {state, url}; Colab takes {quota_project}
+GET  /admin/compute/{provider}/login/{state} Colab listener status: pending, ready, error or manual
+POST /admin/compute/{provider}/login/{state} {code?, quota_project?, label?}
 ```
 
 ## Profiles and sources
@@ -128,6 +131,13 @@ first 16 metric names.
 
 ```text
 GET/POST /api/v1/projects/{pid}/artifacts    versions; /upload takes raw bytes
+GET  /api/v1/projects/{pid}/artifacts/storage        backend and direct-upload support
+POST /projects/{pid}/artifacts/presign              signed PUT for S3 backends
+POST /projects/{pid}/artifacts/uploads              start a chunked upload
+PUT  /projects/{pid}/artifacts/uploads/{uid}?offset= append one chunk
+GET/DELETE /projects/{pid}/artifacts/uploads/{uid}   progress or abandon
+POST /projects/{pid}/artifacts/uploads/{uid}/finish  hash, store and register
+GET  /api/v1/projects/{pid}/artifacts/{aid}/download bytes, or a redirect to S3
 GET  /api/v1/projects/{pid}/artifacts/{aid}/lineage
 POST /projects/{pid}/artifacts/{aid}/promote          stage, optional metric/eval gate
 POST/DELETE /projects/{pid}/artifacts/{aid}/links

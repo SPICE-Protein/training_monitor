@@ -138,82 +138,146 @@ def test_the_python_api_uses_the_account_without_authenticating_the_host(
     assert api.config_values["key"] == "secret"
 
 
-def test_netscape_cookies_are_normalized_and_filtered():
-    text = (
-        "# Netscape HTTP Cookie File\n"
-        ".google.com\tTRUE\t/\tTRUE\t0\tSID\tabc\n"
-        "#HttpOnly_.google.com\tTRUE\t/\tTRUE\t1800000000\tHSID\tdef\n"
-        ".example.com\tTRUE\t/\tTRUE\t0\ttracker\tno\n")
-    cookies, _ = colab.parse(text)
-    by_name = {cookie["name"]: cookie for cookie in cookies}
-    assert set(by_name) == {"SID", "HSID"}
-    assert by_name["SID"]["expires"] == -1
-    assert by_name["HSID"]["httpOnly"] is True
-    assert by_name["HSID"]["expires"] == 1800000000
+def test_an_adc_file_keeps_its_refresh_token_and_quota_project():
+    prepared = colab.prepare_text(json.dumps({
+        "type": "authorized_user", "client_id": "cid",
+        "client_secret": "secret", "refresh_token": "rt",
+        "quota_project_id": "my-project"}))
+    assert prepared.kind == "adc"
+    creds = json.loads(prepared.files[accounts.COLAB_CREDENTIALS])
+    assert creds["refresh_token"] == "rt"
+    assert creds["quota_project"] == "my-project"
+    assert creds["method"] == "adc"
 
 
-def test_a_playwright_state_keeps_origins_and_google_cookies():
-    text = json.dumps({
-        "cookies": [
-            {"name": "SID", "value": "a", "domain": ".google.com",
-             "path": "/", "expires": 1800000000, "sameSite": "no_restriction"},
-            {"name": "other", "value": "b", "domain": ".ory.sh", "path": "/"},
-        ],
-        "origins": [{"origin": "https://colab.research.google.com"}],
-    })
-    prepared = colab.prepare_text(text)
-    state = json.loads(prepared.files[accounts.COLAB_STATE])
-    assert [cookie["name"] for cookie in state["cookies"]] == ["SID"]
-    assert state["cookies"][0]["sameSite"] == "None"
-    assert state["origins"][0]["origin"] == "https://colab.research.google.com"
+def test_the_form_project_overrides_the_adc_default():
+    prepared = colab.prepare_text(json.dumps({
+        "type": "authorized_user", "refresh_token": "rt",
+        "quota_project_id": "from-file"}), "from-form")
+    creds = json.loads(prepared.files[accounts.COLAB_CREDENTIALS])
+    assert creds["quota_project"] == "from-form"
 
 
-def test_an_export_without_google_cookies_is_refused():
-    with pytest.raises(ValueError, match="no Google cookies"):
-        colab.parse(".example.com\tTRUE\t/\tTRUE\t0\tx\ty\n")
+def test_colab_refuses_credentials_without_a_project():
+    with pytest.raises(ValueError, match="quota project"):
+        colab.prepare_text(json.dumps({
+            "type": "authorized_user", "refresh_token": "rt"}))
 
 
-class _Page:
-    def __init__(self, body, url="https://colab.research.google.com/"):
-        self._body = body
-        self._url = url
-
-    def read(self, size=-1):
-        return self._body
-
-    def geturl(self):
-        return self._url
-
-    def __enter__(self):
-        return self
-
-    def __exit__(self, *exc):
-        return None
+def test_a_service_account_key_is_refused():
+    with pytest.raises(ValueError, match="service account"):
+        colab.prepare_text(json.dumps({
+            "type": "service_account", "private_key": "x",
+            "client_email": "robot@example.org"}))
 
 
-def test_colab_names_the_account_from_the_google_bar(tmp_path, monkeypatch):
-    state = tmp_path / "storage_state.json"
-    state.write_text(json.dumps({"cookies": [
-        {"name": "SID", "value": "a", "domain": ".google.com", "path": "/"}]}))
-    body = (b'<a aria-label="Google Account: Ada Lovelace '
-            b'(ada@example.org)" href="/"></a>')
-    monkeypatch.setattr(colab.urllib.request, "urlopen",
-                        lambda request, timeout=0: _Page(body))
-    ok, detail, email = colab.check(str(state))
+def test_colab_sign_in_uses_a_loopback_listener_and_pkce():
+    state, verifier, redirect, url = colab.start_login()
+    try:
+        assert state and verifier
+        assert redirect.startswith("http://127.0.0.1:") and redirect.endswith("/")
+        assert "764086051850-" in url and "colaboratory" in url
+        assert "code_challenge=" in url and "code_challenge_method=S256" in url
+    finally:
+        colab.drop_login(state)
+
+
+def test_the_loopback_listener_captures_the_code():
+    import http.client
+    import urllib.parse
+
+    state, _, redirect, _ = colab.start_login()
+    port = urllib.parse.urlparse(redirect).port
+    connection = http.client.HTTPConnection("127.0.0.1", port, timeout=5)
+    try:
+        connection.request("GET", f"/?code=abc&state={state}")
+        response = connection.getresponse()
+        assert response.status == 200
+        response.read()
+    finally:
+        connection.close()
+    assert colab.callback_status(state)["status"] == "ready"
+    assert colab.take_code(state) == "abc"
+    assert colab.callback_status(state)["status"] == "manual"
+
+
+def test_a_colab_exchange_stores_the_refresh_token(monkeypatch):
+    calls = []
+
+    def fake_post(fields):
+        calls.append(fields)
+        return 200, {"access_token": "at", "expires_in": 3600,
+                     "refresh_token": "rt", "scope": "openid email"}
+
+    monkeypatch.setattr(colab, "_post_form", fake_post)
+    monkeypatch.setattr(colab, "_userinfo", lambda token: "ada@example.org")
+    prepared = colab.exchange("code", "my-project", "verifier",
+                              "http://127.0.0.1:8765/")
+    assert calls[0]["grant_type"] == "authorization_code"
+    assert calls[0]["redirect_uri"] == "http://127.0.0.1:8765/"
+    assert calls[0]["code_verifier"] == "verifier"
+    assert prepared.username == "ada@example.org"
+    creds = json.loads(prepared.files[accounts.COLAB_CREDENTIALS])
+    assert creds["refresh_token"] == "rt"
+    assert creds["quota_project"] == "my-project"
+
+
+def test_colab_check_reports_the_tier_and_eligible_accelerators(
+        tmp_path, monkeypatch):
+    path = tmp_path / "credentials.json"
+    path.write_text(json.dumps({
+        "method": "adc", "refresh_token": "rt", "quota_project": "my-project"}))
+    monkeypatch.setattr(
+        colab, "_post_form",
+        lambda fields: (200, {"access_token": "at", "expires_in": 3600}))
+
+    def fake_request(creds, method, route, body=None, query=None,
+                     timeout=120):
+        assert creds["quota_project"] == "my-project"
+        if route.endswith("/subscription"):
+            return 200, {"tier": "SUBSCRIPTION_TIER_FREE"}
+        return 200, {"runtimeSpecs": [
+            {"key": {"variant": "VARIANT_CPU", "accelerator": "NONE"},
+             "eligible": True},
+            {"key": {"variant": "VARIANT_GPU", "accelerator": "T4"},
+             "eligible": True},
+            {"key": {"variant": "VARIANT_GPU", "accelerator": "A100"},
+             "eligible": False},
+        ]}
+
+    monkeypatch.setattr(colab, "_request", fake_request)
+    monkeypatch.setattr(colab, "_userinfo", lambda token: "ada@example.org")
+    ok, detail, email = colab.check(str(path))
     assert ok and email == "ada@example.org"
-    assert "Ada Lovelace" in detail
+    assert "free tier" in detail and "CPU" in detail and "T4" in detail
+    assert "A100" not in detail
 
 
-def test_colab_reports_a_signed_out_page(tmp_path, monkeypatch):
-    state = tmp_path / "storage_state.json"
-    state.write_text(json.dumps({"cookies": [
-        {"name": "SID", "value": "a", "domain": ".google.com", "path": "/"}]}))
-    body = (b'<a aria-label="Sign in" href="https://accounts.google.com/'
-            b'ServiceLogin?passive=true"></a>')
-    monkeypatch.setattr(colab.urllib.request, "urlopen",
-                        lambda request, timeout=0: _Page(body))
-    ok, detail, email = colab.check(str(state))
-    assert not ok and not email and "signed out" in detail
+def test_colab_check_names_a_disabled_api(tmp_path, monkeypatch):
+    path = tmp_path / "credentials.json"
+    path.write_text(json.dumps({
+        "method": "oauth", "refresh_token": "rt", "quota_project": "bad"}))
+    monkeypatch.setattr(
+        colab, "_post_form",
+        lambda fields: (200, {"access_token": "at", "expires_in": 3600}))
+    monkeypatch.setattr(colab, "_userinfo", lambda token: "ada@example.org")
+
+    def disabled(creds):
+        raise ValueError("the Colab API is disabled — enable the Colab API")
+
+    monkeypatch.setattr(colab, "_detail", disabled)
+    ok, detail, _ = colab.check(str(path))
+    assert not ok and "enable the Colab API" in detail
+
+
+def test_colab_check_reports_a_revoked_refresh_token(tmp_path, monkeypatch):
+    path = tmp_path / "credentials.json"
+    path.write_text(json.dumps({
+        "method": "oauth", "refresh_token": "gone", "quota_project": "p"}))
+    monkeypatch.setattr(colab, "_post_form",
+                        lambda fields: (400, {"error": "invalid_grant"}))
+    ok, detail, _ = colab.check(str(path))
+    assert not ok and "invalid_grant" in detail
 
 
 async def test_a_created_account_never_returns_a_secret(tmp_path):
@@ -289,10 +353,12 @@ async def test_resolve_exec_refuses_the_wrong_provider(tmp_path):
     db_path = await _db(tmp_path)
     async with connect(db_path) as conn:
         made = await accounts.create(conn, db_path, "colab", Prepared(
-            files={accounts.COLAB_STATE: b"{}"}), label="Google")
+            files={accounts.COLAB_CREDENTIALS:
+                   b'{"method":"oauth","refresh_token":"rt"}'}),
+            label="Google")
         await conn.commit()
         resolved = await accounts.resolve_exec(conn, db_path, "colab", {})
-        assert resolved["colab_state"].endswith("storage_state.json")
+        assert resolved["colab_credentials"].endswith("credentials.json")
         with pytest.raises(ValueError, match="colab account"):
             await accounts.resolve_exec(conn, db_path, "kaggle",
                                         {"account": made["id"]})
@@ -355,20 +421,83 @@ def test_only_an_administrator_manages_compute_accounts(client):
         "/api/v1/admin/compute/accounts").status_code == 403
 
 
-def test_an_imported_cookie_jar_is_checked_when_asked(client, monkeypatch):
+def test_an_imported_adc_file_is_checked_when_asked(client, monkeypatch):
     _login(client)
-    monkeypatch.setattr(colab, "check",
-                        lambda path: (True, "signed in as ada", "ada@example.org"))
+    monkeypatch.setattr(
+        colab, "check",
+        lambda path: (True, "free tier · eligible: CPU, T4", "ada@example.org"))
     made = client.post("/api/v1/admin/compute/accounts", json={
         "provider": "colab",
-        "credentials": json.dumps({"cookies": [
-            {"name": "SID", "value": "x", "domain": ".google.com",
-             "path": "/"}]}),
+        "quota_project": "my-project",
+        "credentials": json.dumps({
+            "type": "authorized_user", "refresh_token": "rt"}),
     })
     assert made.status_code == 201, made.text
     account = made.json()["account"]
-    assert account["last_status"] == "ok"
+    assert account["last_status"] == "ok" and account["kind"] == "adc"
     assert account["username"] == "ada@example.org"
+
+
+def test_a_colab_login_round_trip(client, monkeypatch):
+    _login(client)
+    started = client.post("/api/v1/admin/compute/colab/login",
+                          json={"quota_project": "my-project"})
+    assert started.status_code == 200, started.text
+    state = started.json()["state"]
+    assert "accounts.google.com" in started.json()["url"]
+
+    monkeypatch.setattr(
+        "spice_monitor.server.api.compute.colab.exchange",
+        lambda code, project, verifier="", redirect="": Prepared(
+            kind="oauth", username="ada@example.org",
+            files={accounts.COLAB_CREDENTIALS:
+                   b'{"method":"oauth","refresh_token":"rt"}'}))
+    monkeypatch.setattr(
+        "spice_monitor.server.api.compute.colab.check",
+        lambda path: (True, "free tier · eligible: CPU", "ada@example.org"))
+    finished = client.post(f"/api/v1/admin/compute/colab/login/{state}",
+                           json={"code": "abc", "label": "Google"})
+    assert finished.status_code == 200, finished.text
+    account = finished.json()["account"]
+    assert account["kind"] == "oauth" and account["last_status"] == "ok"
+    assert account["username"] == "ada@example.org"
+
+
+def test_a_colab_login_finishes_from_the_listener(client, monkeypatch):
+    import http.client
+    import urllib.parse
+
+    _login(client)
+    started = client.post("/api/v1/admin/compute/colab/login",
+                          json={"quota_project": "my-project"}).json()
+    state, url = started["state"], started["url"]
+    query = urllib.parse.parse_qs(urllib.parse.urlparse(url).query)
+    port = urllib.parse.urlparse(query["redirect_uri"][0]).port
+    connection = http.client.HTTPConnection("127.0.0.1", port, timeout=5)
+    try:
+        connection.request("GET", f"/?code=captured&state={state}")
+        connection.getresponse().read()
+    finally:
+        connection.close()
+
+    status = client.get(f"/api/v1/admin/compute/colab/login/{state}")
+    assert status.json()["status"] == "ready"
+
+    seen = []
+    monkeypatch.setattr(
+        "spice_monitor.server.api.compute.colab.exchange",
+        lambda code, project, verifier="", redirect="":
+        seen.append((code, project)) or Prepared(
+            kind="oauth", username="ada@example.org",
+            files={accounts.COLAB_CREDENTIALS:
+                   b'{"method":"oauth","refresh_token":"rt"}'}))
+    monkeypatch.setattr(
+        "spice_monitor.server.api.compute.colab.check",
+        lambda path: (True, "free tier · eligible: CPU", "ada@example.org"))
+    finished = client.post(f"/api/v1/admin/compute/colab/login/{state}",
+                           json={"label": "Google"})
+    assert finished.status_code == 200, finished.text
+    assert seen == [("captured", "my-project")]
 
 
 def test_the_kaggle_login_round_trip(client, monkeypatch):

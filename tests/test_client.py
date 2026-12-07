@@ -114,6 +114,117 @@ def test_the_single_file_client_waits_longer_for_a_checkpoint(tmp_path,
     run.finish()
 
 
+def test_a_signed_upload_goes_to_the_bucket_without_the_monitor_token(
+        tmp_path, monkeypatch):
+    calls = []
+
+    def fake_urlopen(request, timeout=0):
+        calls.append(request)
+        url = request.full_url
+        if url.endswith("/artifacts/storage"):
+            return _Response(200, json.dumps({"direct": True}).encode())
+        if url.endswith("/artifacts/presign"):
+            return _Response(201, json.dumps({
+                "uri": "s3://lab/artifacts/x",
+                "upload": {"url": "https://bucket.example/x",
+                           "method": "PUT", "headers": {}}}).encode())
+        return _Response(201, b"{}")
+
+    monkeypatch.setattr(spice_track.urllib.request, "urlopen", fake_urlopen)
+    run = spice_track.init(server="http://m", token="t", project="p",
+                           run="r", capture_provenance=False,
+                           spool_dir=str(tmp_path), flush_seconds=60.0)
+    path = tmp_path / "ckpt.bin"
+    path.write_bytes(b"weights")
+    assert run.log_artifact("ckpt", str(path), kind="model")
+    run.finish()
+
+    put = next(request for request in calls
+               if request.full_url == "https://bucket.example/x")
+    assert put.get_method() == "PUT"
+    headers = {key.lower(): value
+               for key, value in put.header_items()}
+    assert "authorization" not in headers
+    registered = next(request for request in calls
+                      if request.full_url.endswith("/artifacts")
+                      and request.get_method() == "POST")
+    assert json.loads(registered.data)["uri"] == "s3://lab/artifacts/x"
+    assert not any("/artifacts/upload" in request.full_url
+                   for request in calls)
+
+
+def test_a_chunked_upload_sends_each_piece_with_its_offset(tmp_path,
+                                                           monkeypatch):
+    calls = []
+
+    def fake_urlopen(request, timeout=0):
+        calls.append(request)
+        url = request.full_url
+        if url.endswith("/artifacts/storage"):
+            return _Response(200, json.dumps(
+                {"direct": False, "chunk_size": 4}).encode())
+        if url.endswith("/artifacts/uploads"):
+            return _Response(201, json.dumps(
+                {"id": "u" * 32, "chunk_size": 4}).encode())
+        if url.endswith("/finish"):
+            return _Response(201, b"{}")
+        return _Response(200, b'{"received": 4}')
+
+    monkeypatch.setattr(spice_track.urllib.request, "urlopen", fake_urlopen)
+    run = spice_track.init(server="http://m", token="t", project="p",
+                           run="r", capture_provenance=False,
+                           spool_dir=str(tmp_path), flush_seconds=60.0)
+    path = tmp_path / "ckpt.bin"
+    path.write_bytes(b"abcdefgh")
+    assert run.log_artifact("ckpt", str(path), kind="model")
+    run.finish()
+
+    pieces = [request for request in calls
+              if request.full_url.endswith("?offset=0")
+              or request.full_url.endswith("?offset=4")]
+    assert [request.data for request in pieces] == [b"abcd", b"efgh"]
+    finish = next(request for request in calls
+                  if request.full_url.endswith("/finish"))
+    body = json.loads(finish.data)
+    assert body["name"] == "ckpt" and body["kind"] == "model"
+    assert not any(request.full_url.endswith("/artifacts/upload")
+                   for request in calls)
+
+
+def test_a_committed_chunk_is_resumed_from_the_server_count(tmp_path,
+                                                            monkeypatch):
+    calls = []
+
+    def fake_urlopen(request, timeout=0):
+        calls.append(request)
+        url = request.full_url
+        if url.endswith("/artifacts/storage"):
+            return _Response(200, json.dumps(
+                {"direct": False, "chunk_size": 4}).encode())
+        if url.endswith("/artifacts/uploads"):
+            return _Response(201, json.dumps(
+                {"id": "u" * 32, "chunk_size": 4}).encode())
+        if url.endswith("/finish"):
+            return _Response(201, b"{}")
+        if url.endswith("?offset=0"):
+            # The first write reached the server but the reply was lost.
+            return _Response(409, b'{"detail": {"received": 2}}')
+        return _Response(200, b'{"received": 8}')
+
+    monkeypatch.setattr(spice_track.urllib.request, "urlopen", fake_urlopen)
+    run = spice_track.init(server="http://m", token="t", project="p",
+                           run="r", capture_provenance=False,
+                           spool_dir=str(tmp_path), flush_seconds=60.0)
+    path = tmp_path / "ckpt.bin"
+    path.write_bytes(b"abcdefgh")
+    assert run.log_artifact("ckpt", str(path), kind="model")
+    run.finish()
+
+    pieces = [request for request in calls
+              if "?offset=" in request.full_url]
+    assert [request.data for request in pieces] == [b"abcd", b"cdef", b"gh"]
+
+
 def test_the_single_file_client_captures_provenance_by_default(tmp_path,
                                                                monkeypatch):
     _capture(monkeypatch)

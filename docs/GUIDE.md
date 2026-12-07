@@ -326,7 +326,7 @@ Every project has a board at `/p/<project>/board`: Backlog, Ready, Doing, Review
 
 ### Adapters
 
-Set `adapter` to `kaggle`, `local`, `slurm` or `none` and fill `exec:`:
+Set `adapter` to `kaggle`, `colab`, `local`, `slurm` or `none` and fill `exec:`:
 
 ```json
 {"adapter": "kaggle",
@@ -341,11 +341,32 @@ Admin → Execution adapters takes one `.py` file and registers it for every pro
 
 ### Compute accounts
 
-Settings → Compute keeps platform logins for the executor and allows several per provider. Kaggle accepts three forms: **Sign in** runs an OAuth authorization-code flow with PKCE and asks for the verification code Kaggle shows in the browser; **API token** takes the raw `KGAT_…` value from Kaggle → Settings → API; **kaggle.json** takes the legacy username and key pair. The OAuth login stores a refresh token, so the monitor renews access tokens without another sign-in. Colab has no account API: its credential is the browser session, so the page imports cookies for `colab.research.google.com` from a Netscape `cookies.txt`, a Cookie-Editor JSON export or a Playwright `storage_state.json`. Only `google.com` and `googleusercontent.com` cookies are kept; the rest of a full browser export is discarded before it is written. Every account has a Check button that asks the provider who the credential belongs to; the list shows the provider username, the last check and its error.
+Settings → Compute keeps platform logins for the executor and allows several per provider. Kaggle accepts three forms: **Sign in** runs an OAuth authorization-code flow with PKCE and asks for the verification code Kaggle shows in the browser; **API token** takes the raw `KGAT_…` value from Kaggle → Settings → API; **kaggle.json** takes the legacy username and key pair. The OAuth login stores a refresh token, so the monitor renews access tokens without another sign-in. Colab uses its official API at `colaboratory.googleapis.com`: the credential is a Google OAuth refresh token with the `colaboratory` scope, together with a Google Cloud project that has the Colab API enabled and is sent as the quota project. **Google sign-in** uses the public OAuth client shipped by the official `google-colab-cli` and a one-shot loopback listener on the monitor host, so there is no OAuth client to create and the page finishes by itself when the browser returns; if the browser cannot reach that port (a remote monitor or a container whose port is not published), the code is in the address bar and can be pasted. The CLI's remote copy-paste landing page is not used because Google now answers it with `redirect_uri_mismatch`. **ADC file** imports an `authorized_user` file from `gcloud auth application-default login --scopes=openid,https://www.googleapis.com/auth/cloud-platform,https://www.googleapis.com/auth/userinfo.email,https://www.googleapis.com/auth/colaboratory` or any saved google-auth token JSON, and is the headless path. Service-account keys are refused because Colab assigns runtimes to people, not services. Every account has a Check button: for Kaggle it asks who the credential belongs to, and for Colab it refreshes the token and reads `/v1beta/subscription` and `/v1beta/runtimespecs`, so the list shows the tier (`free`, `Pro`, `Pro+`) and the accelerators that account may create.
 
 An account lives in `<data dir>/compute/<id>/`. Kaggle gets a real `HOME` there (`home/.kaggle`), because `kagglesdk` reads `~/.kaggle/credentials.json` through `HOME` and ignores `KAGGLE_CONFIG_DIR` for OAuth. Credential files are written atomically with mode 600 in a 0700 directory, and deleting the account deletes the directory. No route returns a secret.
 
 A project chooses an account with `"account": "<id or label>"` in its `exec` block, or in a placement's `exec`. Empty means the provider's default, shown with a star. With no account at all, the Kaggle adapter keeps reading the server's own `~/.kaggle`, so an existing deployment upgrades without moving anything.
+
+### Google Colab runtimes
+
+`"adapter": "colab"` drives the official runtime API instead of a notebook. A session picks one of the account's eligible `runtimespecs`, creates a runtime with `runtimes.create`, waits for the long-running operation, packs the project (the Git workspace build directory unless `upload_dir` says otherwise), uploads the tarball through the runtime's Jupyter contents API and starts the command in a detached process from a kernel cell. From then on the adapter reads a small JSON status file through the kernel, tails the remote log, downloads matching output files and cancels with a signal to the process group.
+
+```json
+{"adapter": "colab",
+ "exec": {"account": "colab-pro",
+          "accelerator": "auto", "shape": "highmem",
+          "command": "python train.py --steps $SPICE_MAX_STEPS",
+          "setup": "pip install -r requirements.txt",
+          "output_dir": "runs", "output_pattern": "*.json"}}
+```
+
+`auto` tries every GPU the account may create, L4 before T4, and never picks CPU; `shape` narrows the spec to standard or highmem, and `CPU` or `TPU` must be named explicitly. `grab_minutes` (15 by default) bounds capacity retries: when no runtime appears in that window the session is refused, and a flow's retry can try again later. Free accounts usually see only T4 and CPU.
+
+The upload is one base64 JSON request, so `max_upload_mb` (64 MiB) is a real cap rather than a formality; raise it only for a runtime that accepts the larger body. Datasets that do not belong in the repository should be fetched by the command from storage the runtime can reach.
+
+Colab has no disk that survives a runtime reset. The upload and outputs live under `/content/_spice/<run>` and vanish with the runtime, so the adapter downloads outputs before releasing it. `setup` and `command` run in the same shell, which makes `pip install` visible to the command but not to a later runtime. The adapter deletes the runtime after collecting output, or immediately if the upload or the start cell fails, so a broken configuration does not leave a machine running; `keep_runtime` skips that for debugging. A server restart adopts the session from its external id (`<runtime>|<kernel>|<run dir>`) and reads the same status file. The runtime proxy token lasts an hour and the adapter re-reads `runtimes.get` when it is close to expiry, so a long session survives token rotation.
+
+Placed through `placements`, a Colab candidate advertises the `push`, `status`, `output`, `logs` and `cancel` capabilities, so an admission rule that asks for those can route to it.
 
 ### The monitor's SSH key
 
@@ -607,7 +628,17 @@ curl -X POST -H "Authorization: Bearer $TOKEN" -H "Content-Type: application/oct
 
 The upload body is streamed to a temporary file and hashed while it arrives, so memory stays flat and a checkpoint of any size is allowed by default. An operator who wants a disk guard sets `SPICE_MONITOR_ARTIFACT_MAX_BYTES` to a positive byte count; the client also scales its read timeout with the file size, so a large upload is not cut off and retried.
 
-Each artifact links to the runs that consumed or produced it. The lineage view walks those links in both directions: producing run, its other inputs, the runs that produced those, up to a depth and node budget. Uploaded bytes live in the same content-addressed blob store as media, keyed by sha256, so registering the same file twice stores one copy.
+By default the bytes join the content-addressed blob store next to the database, keyed by sha256, so registering the same file twice stores one copy. Admin → Artifact storage can move new uploads to an S3-compatible bucket (AWS, Cloudflare R2, MinIO) or a Hugging Face repository. The local backend needs no configuration and remains the default; the other two need the `s3` or `hf` extra installed and are shown as unavailable until then. Each backend has a Test action that writes, reads and removes a probe object, so a wrong bucket or token fails on the settings page rather than on the first training run.
+
+The artifact URI records where its bytes are: `blob://<sha>`, `s3://<bucket>/<key>` or `hf://<datasets|models|spaces>/<org>/<repo>/<path>`. Reads follow the URI, not the current default, so switching backends leaves every earlier version reachable, and an S3 URI keeps the bucket it was written to. `GET /api/v1/projects/{pid}/artifacts/{aid}/download` streams local and Hugging Face bytes and redirects S3 downloads to a short-lived signed URL; the registry page links to it.
+
+S3 also removes the proxy limit from uploads. `POST .../artifacts/presign` returns a signed PUT plus a URI; the tracking client and the registry page use it when the backend supports it, upload directly to the bucket, then register the returned URI. The bucket needs a CORS rule allowing PUT from the monitor's origin for browser uploads.
+
+Without a signing backend, uploads are chunked instead. `POST .../artifacts/uploads` opens a session and names a 16 MiB chunk; `PUT .../uploads/{id}?offset=N` appends one piece, and `POST .../uploads/{id}/finish` hashes the assembled file, sends it to the active backend and registers the artifact. A chunk larger than the limit is refused, a mismatched offset returns 409 with the bytes already received, and a failed chunk write is truncated back to its start so the same offset can be retried. Sessions that are never finished are swept after a day. `GET .../artifacts/storage` reports whether direct upload is available and the chunk size.
+
+The tracking client asks that route once per artifact: with `direct` it goes straight to the bucket and never sends the bytes through the monitor; otherwise it uses the chunked route, and only an older server without either endpoint falls back to one request. The registry page follows the same order in the browser.
+
+Each artifact links to the runs that consumed or produced it. The lineage view walks those links in both directions: producing run, its other inputs, the runs that produced those, up to a depth and node budget.
 
 Aliases are moving labels scoped to one artifact name: `PUT .../artifacts/{aid}/aliases/best` points `best` at that version, and setting it again on another version moves the label. `GET .../aliases/model/best` resolves it. Aliases live in their own table, so deleting a version removes the labels that pointed at it.
 

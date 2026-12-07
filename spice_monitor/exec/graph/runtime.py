@@ -373,13 +373,15 @@ class GraphRunner:
                     exec_cfg)
         except ValueError as exc:
             raise GraphError(str(exc)) from exc
+        build = (config.get("source") or {}).get("build_dir") or ""
+        if build:
+            exec_cfg["project_build_dir"] = build
         config["exec"] = exec_cfg
         adapter = registry.build(config.get("adapter", "none"), exec_cfg)
         kind = self.project.get("kind") or ""
         driver_cls = driver_for(profiles.get(kind).driver)
         probe = driver_cls(self.db_path, self.project["id"], config, spec,
                            adapter=adapter)
-        build = (config.get("source") or {}).get("build_dir") or ""
         store = for_session(
             adapter, probe.state_dir(),
             os.path.join(build, "state_pkg") if build else "")

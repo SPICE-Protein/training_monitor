@@ -10,7 +10,7 @@
 	import Select from '#lib/components/ui/select.svelte';
 	import type { Artifact, Project } from '#lib/types';
 	import { ago } from '#lib/format';
-	import { GitBranch, Package, Trash2, Upload } from 'lucide-svelte';
+	import { Download, GitBranch, Package, Trash2, Upload } from 'lucide-svelte';
 
 	const KINDS = ['file', 'model', 'dataset', 'figure', 'checkpoint', 'report'];
 	const STAGES = ['candidate', 'staging', 'production', 'archived'];
@@ -104,6 +104,58 @@
 		return node.type === 'artifact' ? `${node.label} v${node.version}` : node.label;
 	};
 
+	async function uploadChunked(base: string, file: File, mime: string): Promise<boolean> {
+		let id = '';
+		try {
+			const started = await api.post<{ id: string; chunk_size: number }>(`${base}/uploads`, {
+				filename: file.name,
+				mime,
+				size: file.size
+			});
+			id = started.id;
+			const chunk = started.chunk_size || 16 * 1024 * 1024;
+			let offset = 0;
+			let rewinds = 0;
+			while (offset < file.size) {
+				const block = file.slice(offset, Math.min(offset + chunk, file.size));
+				const res = await fetch(`${base}/uploads/${id}?offset=${offset}`, {
+					method: 'PUT',
+					credentials: 'same-origin',
+					headers: { 'Content-Type': 'application/octet-stream' },
+					body: block
+				});
+				if (res.status === 409 && rewinds < 3) {
+					const body = await res.json().catch(() => ({}));
+					const received = body?.detail?.received ?? body?.received;
+					if (typeof received === 'number' && received >= offset && received <= offset + block.size) {
+						rewinds += 1;
+						offset = received;
+						continue;
+					}
+				}
+				if (!res.ok) {
+					const body = await res.json().catch(() => ({}));
+					throw new Error(body.detail || `${res.status} ${res.statusText}`);
+				}
+				offset += block.size;
+			}
+			await api.post(`${base}/uploads/${id}/finish`, {
+				name: form.name,
+				kind: form.kind,
+				run: form.run,
+				role: form.role,
+				meta: { mime }
+			});
+			return true;
+		} catch {
+			if (id) await fetch(`${base}/uploads/${id}`, {
+				method: 'DELETE',
+				credentials: 'same-origin'
+			}).catch(() => {});
+			return false;
+		}
+	}
+
 	async function submit() {
 		if (!project || !form.name.trim()) return;
 		busy = true;
@@ -111,18 +163,47 @@
 		try {
 			const base = `/api/v1/projects/${project.id}/artifacts`;
 			if (file) {
-				const params = new URLSearchParams({
-					name: form.name, kind: form.kind, run: form.run, role: form.role
-				});
-				const res = await fetch(`${base}/upload?${params}`, {
-					method: 'POST',
-					credentials: 'same-origin',
-					headers: { 'Content-Type': file.type || 'application/octet-stream' },
-					body: file
-				});
-				if (!res.ok) {
-					const body = await res.json().catch(() => ({}));
-					throw new Error(body.detail || `${res.status} ${res.statusText}`);
+				const mime = file.type || 'application/octet-stream';
+				let direct = false;
+				const info = await api.get<{ direct: boolean }>(`${base}/storage`);
+				if (info.direct) {
+					try {
+						const signed = await api.post<{
+							uri: string;
+							upload: { url: string; method: string; headers: Record<string, string> };
+						}>(`${base}/presign`, { filename: file.name, mime });
+						const res = await fetch(signed.upload.url, {
+							method: signed.upload.method || 'PUT',
+							headers: signed.upload.headers,
+							body: file
+						});
+						if (!res.ok) throw new Error(`bucket responded ${res.status}`);
+						await api.post(base, {
+							name: form.name, kind: form.kind, run: form.run, role: form.role,
+							uri: signed.uri, size: file.size, meta: { mime }
+						});
+						direct = true;
+					} catch {
+						// A bucket can reject a browser upload through CORS; the
+						// proxied path still works for files under the proxy limit.
+						direct = false;
+					}
+				}
+				if (!direct) direct = await uploadChunked(base, file, mime);
+				if (!direct) {
+					const params = new URLSearchParams({
+						name: form.name, kind: form.kind, run: form.run, role: form.role
+					});
+					const res = await fetch(`${base}/upload?${params}`, {
+						method: 'POST',
+						credentials: 'same-origin',
+						headers: { 'Content-Type': mime },
+						body: file
+					});
+					if (!res.ok) {
+						const body = await res.json().catch(() => ({}));
+						throw new Error(body.detail || `${res.status} ${res.statusText}`);
+					}
 				}
 			} else {
 				await api.post(base, form);
@@ -320,6 +401,13 @@
 								<td class="px-3 py-2 text-muted-foreground">{ago(item.created_at)}</td>
 								<td class="px-4 py-2">
 									<div class="flex justify-end gap-1">
+										{#if item.uri}
+											<a
+												class="inline-flex h-7 items-center justify-center rounded-md px-2 text-muted-foreground hover:bg-muted hover:text-foreground"
+												href={`/api/v1/projects/${project?.id}/artifacts/${item.id}/download`}
+												title="Download"
+											><Download size={13} /></a>
+										{/if}
 										<Button variant="ghost" size="sm" title="Move to a lifecycle stage" onclick={() => openPromote(item)}>Stage</Button>
 										<Button variant="ghost" size="icon" title="Lineage" onclick={() => showLineage(item)}><GitBranch size={13} /></Button>
 										<Button variant="ghost" size="icon" title="Delete" onclick={() => remove(item)}><Trash2 size={13} /></Button>

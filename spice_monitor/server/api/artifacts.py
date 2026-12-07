@@ -3,16 +3,24 @@
 """Artifact versions, lineage, links and aliases."""
 from __future__ import annotations
 
+import asyncio
 import os
+import uuid
 
 from fastapi import APIRouter, Depends, HTTPException, Request
+from fastapi.responses import FileResponse, RedirectResponse
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 from ...auth import rbac
 from ...store import (artifacts as artifacts_store, audit as audit_store,
                       evals as evals_store, runs as runs_store)
-from ..uploads import body_to_blob
-from .schemas import ArtifactIn, ArtifactLinkIn, ArtifactPromoteIn
+from ...store import settings as settings_store
+from ...store import storage
+from ..uploads import (UPLOAD_CHUNK, append_chunk, body_to_storage,
+                       drop_upload, file_to_storage, finish_upload,
+                       start_upload, upload_status)
+from .schemas import (ArtifactIn, ArtifactLinkIn, ArtifactPresignIn,
+                      ArtifactPromoteIn, ArtifactUploadStartIn)
 from .access import _project, _run, _run_by_name, db, principal
 
 def _artifact_limit() -> int | None:
@@ -105,20 +113,175 @@ async def upload_artifact(pid: str, request: Request, name: str,
     Raw bytes keep the client stdlib-only, matching the media endpoint.
     """
     await _project(conn, who, pid, "ingest")
-    sha, size = await body_to_blob(request, request.app.state.db_path,
-                                   ARTIFACT_MAX_BYTES)
+    config = await settings_store.get(conn, "storage", {}) or {}
+    try:
+        backend = storage.build(config, request.app.state.db_path)
+        sha, size, uri = await body_to_storage(
+            request, request.app.state.db_path, backend, ARTIFACT_MAX_BYTES)
+    except storage.StorageServiceError as exc:
+        raise HTTPException(502, str(exc)) from exc
+    except storage.StorageError as exc:
+        raise HTTPException(400, str(exc)) from exc
     run_id = ""
     if run:
         run_id = (await _run_by_name(conn, pid, run))["id"]
     mime = (request.headers.get("content-type") or "application/octet-stream")
     mime = mime.split(";")[0].strip().lower() or "application/octet-stream"
     item = await artifacts_store.register(
-        conn, pid, name, kind=kind, uri=f"blob://{sha}", sha256=sha,
-        size=size, meta={"mime": mime}, run_id=run_id or None, role=role,
-        created_by=who.user_id)
+        conn, pid, name, kind=kind, uri=uri, sha256=sha,
+        size=size, meta={"mime": mime, "backend": backend.name},
+        run_id=run_id or None, role=role, created_by=who.user_id)
     await conn.commit()
     item["links"] = await artifacts_store.links(conn, item["id"])
     return item
+
+
+@router.get("/projects/{pid}/artifacts/storage")
+async def artifact_storage(pid: str, request: Request,
+                           who: rbac.Principal = Depends(principal),
+                           conn: AsyncSession = Depends(db)):
+    """What the UI needs to choose between a direct and a proxied upload."""
+    await _project(conn, who, pid)
+    config = await settings_store.get(conn, "storage", {}) or {}
+    try:
+        backend = storage.build(config, request.app.state.db_path)
+    except storage.StorageError as exc:
+        return {"backend": config.get("backend", "local"), "direct": False,
+                "chunk_size": UPLOAD_CHUNK, "error": str(exc)}
+    return {"backend": backend.name, "direct": backend.can_presign,
+            "chunk_size": UPLOAD_CHUNK}
+
+
+@router.post("/projects/{pid}/artifacts/presign", status_code=201)
+async def presign_artifact(pid: str, body: ArtifactPresignIn, request: Request,
+                           who: rbac.Principal = Depends(principal),
+                           conn: AsyncSession = Depends(db)):
+    """Return a signed PUT so the bytes bypass this server.
+
+    Registration is a separate call, so the caller sends `uri` back with the
+    name, size and mime once the object exists.
+    """
+    await _project(conn, who, pid, "ingest")
+    config = await settings_store.get(conn, "storage", {}) or {}
+    try:
+        backend = storage.build(config, request.app.state.db_path)
+    except storage.StorageError as exc:
+        raise HTTPException(400, str(exc)) from exc
+    if not backend.can_presign:
+        raise HTTPException(
+            409, f"the {backend.name} backend does not support direct "
+                 "uploads; post the bytes to /artifacts/upload instead")
+    key = (f"uploads/{pid}/{uuid.uuid4().hex}/"
+           f"{storage.safe_name(body.filename)}")
+    try:
+        target = await asyncio.to_thread(backend.presign_put, key, body.mime)
+    except storage.StorageError as exc:
+        raise HTTPException(502, str(exc)) from exc
+    return {"direct": True, "uri": backend.uri(key),
+            "upload": target.as_dict()}
+
+
+@router.post("/projects/{pid}/artifacts/uploads", status_code=201)
+async def start_chunked_upload(pid: str, body: ArtifactUploadStartIn,
+                               request: Request,
+                               who: rbac.Principal = Depends(principal),
+                               conn: AsyncSession = Depends(db)):
+    """Open a chunked upload, for bodies a proxy would refuse in one piece."""
+    await _project(conn, who, pid, "ingest")
+    return start_upload(request.app.state.db_path, pid, body.filename,
+                        body.mime, body.size)
+
+
+@router.get("/projects/{pid}/artifacts/uploads/{uid}")
+async def chunked_upload_status(pid: str, uid: str, request: Request,
+                                who: rbac.Principal = Depends(principal),
+                                conn: AsyncSession = Depends(db)):
+    await _project(conn, who, pid, "ingest")
+    return upload_status(request.app.state.db_path, uid, pid)
+
+
+@router.put("/projects/{pid}/artifacts/uploads/{uid}")
+async def send_chunk(pid: str, uid: str, request: Request, offset: int = 0,
+                     who: rbac.Principal = Depends(principal),
+                     conn: AsyncSession = Depends(db)):
+    """Append raw bytes at `offset`; 409 carries the bytes already received."""
+    await _project(conn, who, pid, "ingest")
+    return await append_chunk(request.app.state.db_path, uid, offset, request,
+                              pid)
+
+
+@router.post("/projects/{pid}/artifacts/uploads/{uid}/finish",
+             status_code=201)
+async def finish_chunked_upload(pid: str, uid: str, body: ArtifactIn,
+                                request: Request,
+                                who: rbac.Principal = Depends(principal),
+                                conn: AsyncSession = Depends(db)):
+    """Hash the assembled file, send it to the backend and register it."""
+    await _project(conn, who, pid, "ingest")
+    db_path = request.app.state.db_path
+    meta, sha, size, part = finish_upload(db_path, uid, pid)
+    config = await settings_store.get(conn, "storage", {}) or {}
+    try:
+        backend = storage.build(config, db_path)
+        uri = await file_to_storage(part, sha, backend, keep=True)
+    except storage.StorageServiceError as exc:
+        raise HTTPException(502, str(exc)) from exc
+    except storage.StorageError as exc:
+        raise HTTPException(400, str(exc)) from exc
+    run_id = ""
+    if body.run:
+        run_id = (await _run_by_name(conn, pid, body.run))["id"]
+    mime = (str(body.meta.get("mime") or "") or
+            str(meta.get("mime") or "") or "application/octet-stream")
+    item = await artifacts_store.register(
+        conn, pid, body.name, kind=body.kind, uri=uri, sha256=sha, size=size,
+        meta={**body.meta, "mime": mime, "backend": backend.name},
+        version=body.version, run_id=run_id or None, role=body.role,
+        created_by=who.user_id)
+    await conn.commit()
+    drop_upload(db_path, uid, pid)
+    item["links"] = await artifacts_store.links(conn, item["id"])
+    return item
+
+
+@router.delete("/projects/{pid}/artifacts/uploads/{uid}", status_code=204)
+async def cancel_chunked_upload(pid: str, uid: str, request: Request,
+                                who: rbac.Principal = Depends(principal),
+                                conn: AsyncSession = Depends(db)):
+    await _project(conn, who, pid, "ingest")
+    drop_upload(request.app.state.db_path, uid, pid)
+
+
+@router.get("/projects/{pid}/artifacts/{aid}/download")
+async def download_artifact(pid: str, aid: str, request: Request,
+                            who: rbac.Principal = Depends(principal),
+                            conn: AsyncSession = Depends(db)):
+    """Follow the artifact's URI: redirect to S3, stream local or HF."""
+    item = await _artifact(conn, who, aid)
+    if item["project_id"] != pid:
+        raise HTTPException(404, "artifact not found")
+    uri = str(item.get("uri") or "")
+    if not uri:
+        raise HTTPException(404, "this artifact has no stored bytes")
+    filename = storage.safe_name(item.get("name") or "artifact")
+    mime = str((item.get("meta") or {}).get("mime") or
+               "application/octet-stream")
+    if uri.startswith(("http://", "https://")):
+        return RedirectResponse(uri, status_code=302)
+    config = await settings_store.get(conn, "storage", {}) or {}
+    try:
+        backend, key = storage.resolve(uri, config,
+                                      request.app.state.db_path)
+        if backend.scheme == "s3":
+            url = await asyncio.to_thread(backend.presign_get, key)
+            return RedirectResponse(url, status_code=302)
+        path = await asyncio.to_thread(backend.local_file, key)
+    except storage.StorageError as exc:
+        raise HTTPException(502, str(exc)) from exc
+    if not path:
+        raise HTTPException(404, "artifact bytes are missing")
+    return FileResponse(path, media_type=mime, filename=filename,
+                        headers={"Cache-Control": "private, max-age=3600"})
 
 
 @router.get("/projects/{pid}/artifacts/{aid}")

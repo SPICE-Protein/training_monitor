@@ -10,6 +10,7 @@
 	import InvitationsCard from '#lib/components/admin/InvitationsCard.svelte';
 	import LabNameCard from '#lib/components/admin/LabNameCard.svelte';
 	import SmtpRelayCard from '#lib/components/admin/SmtpRelayCard.svelte';
+	import StorageCard from '#lib/components/admin/StorageCard.svelte';
 
 	$effect(() => {
 		if (session.ready && !session.user?.is_admin) {
@@ -35,6 +36,7 @@
 	<ClusterSshKeyCard />
 	<AlertChannelsCard />
 	<SmtpRelayCard />
+	<StorageCard />
 	<InvitationsCard />
 	<AccountsCard />
 	<AuditTrailCard />

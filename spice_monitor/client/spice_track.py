@@ -535,6 +535,12 @@ class SyncTransport:
         return self._send("POST", path, data=data, params=params,
                           headers={"Content-Type": content_type})
 
+    def put_bytes(self, path: str, data: bytes,
+                  params: dict | None = None) -> Reply:
+        """PUT a body with the monitor's auth headers, used by chunked upload."""
+        return self._send("PUT", path, data=data, params=params,
+                          headers={"Content-Type": "application/octet-stream"})
+
     def post_file(self, path: str, file_path: str, content_type: str,
                   params: dict | None = None) -> Reply:
         # http.client reads a file-like body in blocks, so a checkpoint is
@@ -549,6 +555,47 @@ class SyncTransport:
             headers={"Content-Type": content_type,
                      "Content-Length": str(size)},
             timeout=_upload_timeout(size, self.timeout))
+
+    def put_file_url(self, url: str, file_path: str, content_type: str = "",
+                     headers: dict | None = None) -> Reply:
+        """PUT a file to a signed URL that carries its own authorization.
+
+        The monitor's bearer token must not go to the bucket, so this path
+        bypasses `_send` and its auth headers. A checkpoint is read from disk
+        in blocks by http.client, never assembled in memory.
+        """
+        try:
+            size = os.path.getsize(file_path)
+        except OSError:
+            return Reply()
+        merged = dict(headers or {})
+        if content_type:
+            merged.setdefault("Content-Type", content_type)
+        merged["Content-Length"] = str(size)
+        reply = Reply()
+        for attempt in range(2):
+            try:
+                with open(file_path, "rb") as handle:
+                    request = urllib.request.Request(
+                        url, data=handle, headers=merged, method="PUT")
+                    with urllib.request.urlopen(
+                            request,
+                            timeout=_upload_timeout(size, self.timeout)
+                    ) as response:
+                        reply = Reply(response.status, response.read(),
+                                      {key.lower(): value for key, value
+                                       in response.headers.items()})
+            except urllib.error.HTTPError as exc:
+                reply = Reply(exc.code, exc.read(),
+                              {key.lower(): value for key, value
+                               in exc.headers.items()})
+            except (urllib.error.URLError, OSError):
+                reply = Reply()
+            if reply.ok or (attempt == 0 and reply.status not in
+                            (0, 408, 429, 500, 502, 503, 504)):
+                break
+            time.sleep(1.0)
+        return reply
 
     def post_files(self, path: str, files: dict[str, str],
                    overwrite: bool = True) -> Reply:
@@ -581,6 +628,10 @@ class SyncTransport:
 
     def get_json(self, path: str, params: dict | None = None) -> Reply:
         return self._send("GET", path, params=params)
+
+    def delete(self, path: str) -> Reply:
+        return self._send("DELETE", path, data=b"{}",
+                          headers={"Content-Type": "application/json"})
 
     def close(self) -> None:
         pass
@@ -866,9 +917,13 @@ class Run:
                      role: str = "output") -> bool:
         """Register an input or output of this run in the project registry.
 
-        With `path` the bytes go to the server's blob store; with `uri` only
-        the pointer is recorded. An input registered before training and an
-        output after it fills in the lineage graph.
+        With `path` the bytes go to the configured storage backend; with
+        `uri` only the pointer is recorded. An input registered before
+        training and an output after it fills in the lineage graph.
+
+        When the backend can sign an upload the bytes go straight to the
+        bucket. That is what lets a checkpoint larger than the proxy's
+        request limit through; otherwise the monitor receives the body.
         """
         if self.transport is None:
             return False
@@ -877,9 +932,95 @@ class Run:
         if path is None:
             return self._post(self._base + "/artifacts",
                               {**query, "uri": uri})
+        info = self.transport.get_json(self._base + "/artifacts/storage")
+        direct = bool(info.json().get("direct")) if info.ok else False
+        if direct and self._upload_direct(path, query):
+            return True
+        if self._upload_chunked(path, query):
+            return True
         reply = self.transport.post_file(self._base + "/artifacts/upload",
                                          path, mime_for(path), query)
         return reply.ok
+
+    def _upload_direct(self, path: str, query: dict) -> bool:
+        """Try the signed-upload path; False means fall back to the proxy."""
+        try:
+            size = os.path.getsize(path)
+        except OSError:
+            return False
+        mime = mime_for(path)
+        signed = self.transport.post_json(
+            self._base + "/artifacts/presign",
+            {"filename": os.path.basename(path), "mime": mime})
+        data = signed.json() if signed.ok else {}
+        upload = data.get("upload") or {}
+        if not upload.get("url"):
+            return False
+        sent = self.transport.put_file_url(
+            str(upload["url"]), path, mime, upload.get("headers") or {})
+        if not sent.ok:
+            return False
+        return self._post(self._base + "/artifacts", {
+            **query, "uri": data.get("uri", ""), "size": size,
+            "meta": {"mime": mime}})
+
+    def _upload_chunked(self, path: str, query: dict) -> bool:
+        """Send a file in pieces when no backend can sign an upload.
+
+        Each request stays under the proxy's limit, which is the reason this
+        path exists at all. False means this server has no chunk route and
+        the caller should use the single-request fallback.
+        """
+        try:
+            size = os.path.getsize(path)
+        except OSError:
+            return False
+        mime = mime_for(path)
+        start = self.transport.post_json(
+            self._base + "/artifacts/uploads",
+            {"filename": os.path.basename(path), "mime": mime, "size": size})
+        data = start.json() if start.ok else {}
+        upload_id = str(data.get("id") or "")
+        if not upload_id:
+            return False
+        chunk = max(1, int(data.get("chunk_size") or (16 << 20)))
+        base = f"{self._base}/artifacts/uploads/{upload_id}"
+        offset = 0
+        rewind = 0
+        done = False
+        try:
+            with open(path, "rb") as handle:
+                while True:
+                    block = handle.read(chunk)
+                    if not block:
+                        break
+                    reply = self.transport.put_bytes(
+                        base, block, {"offset": offset})
+                    if reply.status == 409:
+                        # A retried request may have committed before the
+                        # connection dropped; the server says how far it got.
+                        # FastAPI nests an HTTPException's dict under `detail`.
+                        body = reply.json()
+                        received = body.get("received")
+                        if received is None \
+                                and isinstance(body.get("detail"), dict):
+                            received = body["detail"].get("received")
+                        if isinstance(received, int) and rewind < 3 \
+                                and offset <= received <= offset + len(block):
+                            rewind += 1
+                            handle.seek(received)
+                            offset = received
+                            continue
+                    if not reply.ok:
+                        return False
+                    offset += len(block)
+            finish = self.transport.post_json(
+                base + "/finish", {**query, "meta": {"mime": mime}})
+            done = finish.ok
+            return done
+        finally:
+            if not done:
+                self.transport.delete(base)
 
     def upload_files(self, files: dict[str, str],
                      overwrite: bool = True) -> bool:
