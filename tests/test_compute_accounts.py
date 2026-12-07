@@ -76,7 +76,10 @@ def test_an_unrecognised_paste_says_what_is_accepted():
 
 def test_an_oauth_exchange_saves_the_fields_kagglesdk_reads(monkeypatch):
     def fake_rpc(url, body, headers=None):
-        assert url.endswith("/security.OAuthService/ExchangeOAuthToken")
+        # The website answers this path with an empty 400; only the API host
+        # exchanges the code.
+        assert url == ("https://api.kaggle.com/v1/"
+                       "security.OAuthService/ExchangeOAuthToken")
         return 200, {"refreshToken": "KGRT_x", "accessToken": "KGAT_" + "d" * 32,
                      "expiresIn": 3600, "username": "ada"}
 
@@ -94,6 +97,16 @@ def test_a_failed_exchange_keeps_the_reason(monkeypatch):
                         (400, {"error_description": "bad code"}))
     with pytest.raises(ValueError, match="bad code"):
         kaggle.exchange("code", "verifier")
+
+
+def test_an_api_error_wrapped_in_error_keeps_its_message(monkeypatch):
+    monkeypatch.setattr(kaggle, "_rpc",
+                        lambda url, body, headers=None:
+                        (400, {"error": {"code": 400,
+                                         "message": "Code too small: x",
+                                         "status": "INVALID_ARGUMENT"}}))
+    with pytest.raises(ValueError, match="Code too small"):
+        kaggle.exchange("x", "verifier")
 
 
 def test_the_adapter_values_do_not_touch_the_host_login(tmp_path):

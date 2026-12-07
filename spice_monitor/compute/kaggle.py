@@ -28,7 +28,11 @@ from datetime import datetime, timedelta, timezone
 from .accounts import KAGGLE_JSON, KAGGLE_OAUTH, KAGGLE_TOKEN, Prepared
 
 BASE = "https://www.kaggle.com"
-RPC = f"{BASE}/v1"
+# The OAuth service and the token endpoints live on api.kaggle.com. The
+# website answers the same paths with an empty HTTP 400, which hides the
+# actual reason, so the RPC calls go to the API host the official SDK uses.
+API = "https://api.kaggle.com"
+RPC = f"{API}/v1"
 CLIENT_ID = "kagglesdk"
 REDIRECT_URI = f"{BASE}/account/api/oauth/token"
 SCOPE = "resources.admin:*"
@@ -62,6 +66,11 @@ def _reason(data: dict, status: int, fallback: str) -> str:
         value = data.get(key)
         if isinstance(value, str) and value.strip():
             return value.strip()
+        # The API wraps failures as {"error": {"code", "message", "status"}}.
+        if isinstance(value, dict):
+            message = value.get("message") or value.get("detail")
+            if isinstance(message, str) and message.strip():
+                return message.strip()
     return f"{fallback} (HTTP {status})"
 
 
