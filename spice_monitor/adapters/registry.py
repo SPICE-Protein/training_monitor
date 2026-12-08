@@ -14,9 +14,11 @@ import os
 from . import plugins
 from .base import Adapter, AdapterError
 from .colab import ColabAdapter
+from .k8s import K8sAdapter
 from .kaggle import KaggleAdapter
 from .local import LocalAdapter
 from .slurm import SlurmAdapter
+from .ssh_pool import SshPoolAdapter
 
 
 def _bool(value, default: bool = False) -> bool:
@@ -130,6 +132,44 @@ SCHEMA = [
                      "reachable through it."},
         ],
     },
+    {
+        "name": "ssh_pool",
+        "label": "SSH GPU pool",
+        "description": "Distribute jobs across bare-metal GPU hosts over SSH "
+                       "by probing free GPUs with nvidia-smi.",
+        "fields": [
+            {"name": "hosts", "label": "SSH hosts (comma separated)",
+             "required": True, "placeholder": "ubuntu@gpu1, ubuntu@gpu2"},
+            {"name": "command", "label": "Command", "required": True,
+             "placeholder": "python train.py --steps $SPICE_MAX_STEPS"},
+            {"name": "cwd", "label": "Working directory",
+             "placeholder": "/srv/training"},
+            {"name": "gpus_per_job", "label": "GPUs per job",
+             "type": "number", "default": 1},
+            {"name": "log_dir", "label": "Remote log directory",
+             "default": "/tmp/spice-jobs"},
+            {"name": "output_dir", "label": "Remote output directory",
+             "placeholder": "same as working directory"},
+        ],
+    },
+    {
+        "name": "k8s",
+        "label": "Kubernetes Job",
+        "description": "Launch batch/v1 Jobs on a Kubernetes cluster via kubectl.",
+        "fields": [
+            {"name": "namespace", "label": "Namespace", "default": "default"},
+            {"name": "image", "label": "Container image", "required": True,
+             "placeholder": "pytorch/pytorch:2.5.1-cuda12.4-cudnn9-runtime"},
+            {"name": "command", "label": "Command", "required": True,
+             "placeholder": "python train.py --steps $SPICE_MAX_STEPS"},
+            {"name": "gpus", "label": "GPUs", "type": "number", "default": 1},
+            {"name": "cpu", "label": "CPU limit", "placeholder": "4"},
+            {"name": "memory", "label": "Memory limit", "placeholder": "16Gi"},
+            {"name": "pvc_name", "label": "PVC name", "placeholder": "train-data"},
+            {"name": "mount_path", "label": "PVC mount path",
+             "default": "/workspace"},
+        ],
+    },
 ]
 
 
@@ -188,6 +228,30 @@ def build(kind: str, config: dict) -> Adapter:
             output_dir=config.get("output_dir", ""),
             ssh_host=config.get("ssh_host", ""),
             ssh_identity=identity)
+    if kind == "ssh_pool":
+        identity = config.get("ssh_identity") or os.environ.get(
+            "SPICE_MONITOR_SSH_KEY", "")
+        if identity and not os.path.isfile(identity):
+            identity = ""
+        return SshPoolAdapter(
+            hosts=config.get("hosts", ""),
+            command=config.get("command", ""),
+            cwd=config.get("cwd", ""),
+            gpus_per_job=int(config.get("gpus_per_job") or 1),
+            log_dir=config.get("log_dir") or "/tmp/spice-jobs",
+            output_dir=config.get("output_dir", ""),
+            ssh_identity=identity)
+    if kind == "k8s":
+        return K8sAdapter(
+            namespace=config.get("namespace") or "default",
+            image=config.get("image", ""),
+            command=config.get("command", ""),
+            gpus=int(config.get("gpus") if config.get("gpus") is not None else 1),
+            cpu=config.get("cpu", ""),
+            memory=config.get("memory", ""),
+            pvc_name=config.get("pvc_name", ""),
+            mount_path=config.get("mount_path") or "/workspace",
+            kubeconfig=config.get("kubeconfig", ""))
     custom = plugins.build(kind, config)
     if custom is not None:
         return custom

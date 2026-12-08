@@ -106,7 +106,7 @@
 
 	async function loadProject() {
 		try {
-			const { projects } = await api.get<{ projects: Project[] }>('/api/v1/projects');
+			const { projects } = await api.cachedGet<{ projects: Project[] }>('/api/v1/projects');
 			project = projects.find((p) => p.slug === slug || p.id === slug) ?? null;
 			if (!project) {
 				error = 'Project not found.';
@@ -115,7 +115,7 @@
 			const [runList, layoutDoc, catalogOut] = await Promise.all([
 				api.get<{ runs: Run[] }>(`/api/v1/projects/${project.id}/runs`),
 				api.get<{ doc: LayoutDoc }>(`/api/v1/projects/${project.id}/layouts/default`),
-				api.get<{ panels: PanelSpec[] }>('/api/v1/panels')
+				api.cachedGet<{ panels: PanelSpec[] }>('/api/v1/panels', 60000)
 			]);
 			runs = runList.runs;
 			layout = layoutDoc.doc;

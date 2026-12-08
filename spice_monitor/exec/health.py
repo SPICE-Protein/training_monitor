@@ -148,6 +148,31 @@ def analyze(run: dict, health: dict, values: list[float | None],
     return found
 
 
+def analyze_telemetry(health: dict, gpu_utils: list[float | None],
+                      gpu_mems: list[float | None]) -> dict[str, str]:
+    """Detect sustained GPU idle or OOM-risk memory pressure from `sys/gpu*`."""
+    found: dict[str, str] = {}
+    min_samples = int(_number(health, "telemetry_min_samples", 5)
+                      if "telemetry_min_samples" in health else 5)
+    idle_pct = float(health.get("gpu_idle_pct", 5.0))
+    oom_pct = float(health.get("oom_pct", 98.0))
+
+    utils = [float(v) for v in gpu_utils if v is not None and math.isfinite(float(v))]
+    if len(utils) >= min_samples and all(v <= idle_pct for v in utils[:min_samples]):
+        avg_u = sum(utils[:min_samples]) / min_samples
+        found["gpu_idle"] = (
+            f"GPU utilization stayed at {avg_u:.1f}% over last {min_samples} samples "
+            f"(threshold {idle_pct:.1f}%)")
+
+    mems = [float(v) for v in gpu_mems if v is not None and math.isfinite(float(v))]
+    if len(mems) >= min_samples and all(v >= oom_pct for v in mems[:min_samples]):
+        peak = max(mems[:min_samples])
+        found["oom_risk"] = (
+            f"GPU memory stayed >= {oom_pct:.1f}% (peak {peak:.1f}%) "
+            f"over last {min_samples} samples")
+    return found
+
+
 async def _recent_values(conn, run_id: str, key: str,
                          limit: int) -> list[float | None]:
     result = await conn.execute(
@@ -274,6 +299,13 @@ async def check_run(conn, project: dict, run: dict, health: dict) -> list[str]:
                     int(options["nan_streak"]) * 4, 60)
         values = await _recent_values(conn, run["id"], key, limit)
     found = analyze(run, health, values, keys)
+    if health.get("telemetry", True):
+        gpu_utils = (await _recent_values(conn, run["id"], "sys/gpu0/util", 20)
+                     if "sys/gpu0/util" in keys else [])
+        gpu_mems = (await _recent_values(conn, run["id"], "sys/gpu0/mem_pct", 20)
+                    if "sys/gpu0/mem_pct" in keys else [])
+        if gpu_utils or gpu_mems:
+            found.update(analyze_telemetry(health, gpu_utils, gpu_mems))
 
     for kind, detail in found.items():
         finding, created = await health_store.record(

@@ -230,3 +230,26 @@ async def get_run(conn, run_id: str, with_results: bool = True) -> dict | None:
             select_rows(LlmEvalResult).where(LlmEvalResult.run_id == run_id)
             .order_by(LlmEvalResult.index_no)))
     return item
+
+
+def slice_breakdown(eval_run: dict, items_by_id: dict[str, dict] | None = None,
+                    slice_key: str = "slice") -> dict[str, dict]:
+    """Group eval results by item metadata slice and compute mean score & pass rate."""
+    buckets: dict[str, list[dict]] = {}
+    for res in eval_run.get("results") or []:
+        meta = {}
+        if items_by_id and res.get("item_id") in items_by_id:
+            meta = items_by_id[res["item_id"]].get("metadata") or {}
+        label = str(meta.get(slice_key) or "default")
+        buckets.setdefault(label, []).append(res)
+    out: dict[str, dict] = {}
+    for label, rows in sorted(buckets.items()):
+        scores = [float(r["score"]) for r in rows if r.get("score") is not None]
+        passed = sum(1 for r in rows if r.get("passed"))
+        out[label] = {
+            "count": len(rows),
+            "n_scored": len(scores),
+            "mean_score": round(sum(scores) / len(scores), 4) if scores else None,
+            "pass_rate": round(passed / len(rows), 4) if rows else None,
+        }
+    return out

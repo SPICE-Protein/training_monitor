@@ -472,3 +472,71 @@ async def run_artifacts(run_id: str, who: rbac.Principal = Depends(principal),
                         or item["project_id"] in visible]
     return {"run": {"id": run["id"], "key": run["key"],
                     "project_id": run["project_id"]}, **data}
+
+
+@router.get("/artifacts/{aid}/model-card")
+async def artifact_model_card(aid: str, format: str = "json",
+                              who: rbac.Principal = Depends(principal),
+                              conn: AsyncSession = Depends(db)):
+    """Generate a Model Card summarizing provenance, datasets, lineage and metrics."""
+    item = await _artifact(conn, who, aid)
+    lineage = await artifacts_store.lineage(conn, aid)
+    stage = await artifacts_store.stage_for(conn, aid)
+    producer_run = None
+    for link in lineage.get("links") or []:
+        if link.get("artifact_id") == aid and link.get("role") == "output" and link.get("run_id"):
+            producer_run = await runs_store.get(conn, link["run_id"])
+            break
+    cfg = (producer_run or {}).get("config") or {}
+    prov = cfg.get("provenance") or {}
+    summary = (producer_run or {}).get("summary") or {}
+    card = {
+        "artifact": {
+            "id": item["id"],
+            "name": item["name"],
+            "version": item["version"],
+            "kind": item["kind"],
+            "sha256": item.get("sha256"),
+            "size": item.get("size"),
+            "stage": stage or "candidate",
+        },
+        "training": {
+            "run_key": (producer_run or {}).get("key"),
+            "state": (producer_run or {}).get("state"),
+            "summary": summary,
+            "config": {k: v for k, v in cfg.items() if k != "provenance"},
+        },
+        "provenance": {
+            "git_commit": prov.get("git_commit"),
+            "git_branch": prov.get("git_branch"),
+            "python": prov.get("python"),
+            "gpus": prov.get("gpus"),
+            "packages": prov.get("packages"),
+        },
+        "lineage_counts": {
+            "nodes": len(lineage.get("artifacts") or []),
+            "runs": len(lineage.get("runs") or []),
+            "links": len(lineage.get("links") or []),
+        },
+    }
+    if format.lower() in ("md", "markdown"):
+        lines = [
+            f"# Model Card: {item['name']} v{item['version']}",
+            "",
+            f"- **Kind**: `{item['kind']}`",
+            f"- **Stage**: `{card['artifact']['stage']}`",
+            f"- **SHA256**: `{item.get('sha256') or 'n/a'}`",
+            "",
+            "## Training",
+            f"- **Producer Run**: `{card['training']['run_key'] or 'n/a'}` ({card['training']['state'] or 'n/a'})",
+            f"- **Summary**: `{summary}`",
+            "",
+            "## Provenance",
+            f"- **Git Commit**: `{prov.get('git_commit') or 'n/a'}`",
+            f"- **GPUs**: `{prov.get('gpus') or 'n/a'}`",
+            "",
+            "## Lineage",
+            f"- Connected artifacts: {card['lineage_counts']['nodes']}, runs: {card['lineage_counts']['runs']}",
+        ]
+        return {"format": "markdown", "markdown": "\n".join(lines), "card": card}
+    return card

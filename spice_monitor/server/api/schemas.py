@@ -390,8 +390,12 @@ class DatasetIn(BaseModel):
 
 
 class DatasetVersionIn(BaseModel):
-    manifest: list[dict]
+    manifest: list[dict] = Field(default_factory=list)
     note: str = ""
+    external_uri: str = ""
+    stats: dict = Field(default_factory=dict)
+    total_files: int | None = None
+    total_bytes: int | None = None
 
 
 class SweepIn(BaseModel):

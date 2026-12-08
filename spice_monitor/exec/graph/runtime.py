@@ -303,6 +303,8 @@ class GraphRunner:
                 ("true" if truth else "false")
         if node_type == "merge":
             return {}, DEFAULT_PORT
+        if node_type == "container":
+            return await self._node_container(node, data), DEFAULT_PORT
         raise GraphError(f"node type {node_type!r} has no executor")
 
     async def _node_run(self, data: dict) -> dict:
@@ -319,6 +321,58 @@ class GraphRunner:
                 name=str(data.get("name") or key), config=config)
             await conn.commit()
         return {"run_id": run_id, "run_key": key, "key": key}
+
+    async def _node_container(self, node: dict, data: dict) -> dict:
+        import hashlib
+        import subprocess
+        from ...store.models import GraphNodeRun
+
+        image = str(data.get("image") or "").strip()
+        cmd = str(data.get("command") or "").strip()
+        if not image or not cmd:
+            raise GraphError("container node requires image and command")
+        use_cache = bool(data.get("cache", True))
+        cache_key = hashlib.sha256(json.dumps({
+            "image": image, "command": cmd, "ctx": self.ctx,
+        }, sort_keys=True, default=str).encode()).hexdigest()
+
+        if use_cache:
+            async with connect(self.db_path) as conn:
+                rows = (await conn.execute(
+                    select(GraphNodeRun.output).where(
+                        GraphNodeRun.node_id == node["id"],
+                        GraphNodeRun.state == "done")
+                    .order_by(GraphNodeRun.ended_at.desc()).limit(10)
+                )).scalars().all()
+                for raw in rows:
+                    try:
+                        prev = json.loads(raw or "{}")
+                    except ValueError:
+                        continue
+                    if prev.get("cache_key") == cache_key:
+                        return {**prev, "cached": True}
+
+        adapter_kind = str(data.get("adapter") or "docker").lower()
+        if adapter_kind == "k8s":
+            from ...adapters.base import JobSpec
+            from ...adapters.k8s import K8sAdapter
+            k8s = K8sAdapter(image=image, command=cmd, gpus=0)
+            ext_id = await asyncio.to_thread(
+                k8s.push, JobSpec(run_key=node["id"], extra={"image": image, "command": cmd}))
+            return {"cache_key": cache_key, "cached": False,
+                    "adapter": "k8s", "external_id": ext_id}
+
+        proc = await asyncio.to_thread(
+            subprocess.run,
+            ["docker", "run", "--rm", image, "sh", "-c", cmd],
+            text=True, capture_output=True,
+        )
+        if proc.returncode != 0:
+            raise GraphError(
+                f"container step failed ({proc.returncode}): "
+                f"{(proc.stdout + proc.stderr).strip()[:500]}")
+        return {"cache_key": cache_key, "cached": False, "adapter": "docker",
+                "stdout": proc.stdout[-2000:]}
 
     async def _node_session(self, node: dict, data: dict,
                             previous: dict) -> dict:

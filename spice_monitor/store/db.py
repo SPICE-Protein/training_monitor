@@ -146,6 +146,17 @@ async def init(path: str) -> None:
         await conn.execute(text(
             "CREATE UNIQUE INDEX IF NOT EXISTS metrics_point "
             "ON metrics (run_id, point_id) WHERE point_id != ''"))
+        dv_columns = await conn.run_sync(
+            lambda sync: {c["name"] for c in
+                          inspect(sync).get_columns("dataset_versions")})
+        if "external_uri" not in dv_columns:
+            await conn.execute(text(
+                "ALTER TABLE dataset_versions ADD COLUMN external_uri TEXT "
+                "NOT NULL DEFAULT ''"))
+        if "stats" not in dv_columns:
+            await conn.execute(text(
+                "ALTER TABLE dataset_versions ADD COLUMN stats TEXT "
+                "NOT NULL DEFAULT '{}'"))
 
 
 def init_sync(path: str) -> None:

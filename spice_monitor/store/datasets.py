@@ -60,6 +60,10 @@ def _decode_version(item: dict | None) -> dict | None:
         item["manifest"] = json.loads(item.get("manifest") or "[]")
     except ValueError:
         item["manifest"] = []
+    try:
+        item["stats"] = json.loads(item.get("stats") or "{}")
+    except ValueError:
+        item["stats"] = {}
     return item
 
 
@@ -120,10 +124,27 @@ async def list_datasets(conn, project_id: str, limit: int = 200) -> list[dict]:
 
 
 async def add_version(conn, dataset_id: str, manifest: list[dict],
-                      note: str = "") -> tuple[dict, bool]:
+                      note: str = "", *, external_uri: str = "",
+                      stats: dict | None = None,
+                      total_files: int | None = None,
+                      total_bytes: int | None = None) -> tuple[dict, bool]:
     """Insert a version. Returns (version, created); identical contents dedupe."""
-    manifest = _normalise(manifest)
-    digest = _digest(manifest)
+    external_uri = str(external_uri or "").strip()
+    stats = dict(stats or {})
+    if manifest:
+        manifest = _normalise(manifest)
+        digest = _digest(manifest)
+        n_files = len(manifest)
+        size = sum(row["size"] for row in manifest)
+    elif external_uri:
+        manifest = []
+        n_files = int(total_files or 0)
+        size = int(total_bytes or 0)
+        payload = json.dumps({"external_uri": external_uri, "n_files": n_files,
+                              "size": size, "stats": stats}, sort_keys=True)
+        digest = hashlib.sha256(payload.encode()).hexdigest()
+    else:
+        raise ValueError("either manifest or external_uri is required")
     existing = as_row(await conn.execute(
         select_rows(DatasetVersion).where(
             DatasetVersion.dataset_id == dataset_id,
@@ -134,11 +155,11 @@ async def add_version(conn, dataset_id: str, manifest: list[dict],
         select(func.max(DatasetVersion.version)).where(
             DatasetVersion.dataset_id == dataset_id))).scalar()
     version = int(top or 0) + 1
-    size = sum(row["size"] for row in manifest)
     conn.add(DatasetVersion(
         id=uuid.uuid4().hex, dataset_id=dataset_id, version=version,
-        digest=digest, manifest=json.dumps(manifest), n_files=len(manifest),
-        size=size, note=note, created_at=time.time()))
+        digest=digest, manifest=json.dumps(manifest), n_files=n_files,
+        size=size, external_uri=external_uri, stats=json.dumps(stats),
+        note=note, created_at=time.time()))
     await conn.flush()
     return await get_version(conn, dataset_id, version) or {}, True
 

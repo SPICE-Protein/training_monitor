@@ -16,5 +16,6 @@ from .artifacts import (Artifact, ArtifactLink, ArtifactAlias, ArtifactStage,
 from .reporting import (Report)
 from .sweeps import (Sweep, SweepTrial)
 from .llm import (LlmSpan, LlmScore, LlmEvalSet, LlmEvalItem, LlmEvalRun, LlmEvalResult)
+from .serving import (Deployment, DriftCheck)
 
-__all__ = ["Base", "User", "OidcState", "AuthSession", "ApiToken", "Invite", "Org", "OrgMember", "Project", "ProjectMember", "Run", "RunGrant", "RunSession", "Metric", "RunTable", "Media", "Source", "EventFile", "Layout", "Annotation", "Flow", "FlowRun", "RunGraph", "GraphRun", "GraphNodeRun", "ExecJob", "RunHealth", "GitSync", "Notification", "Task", "Setting", "Audit", "ComputeAccount", "Artifact", "ArtifactLink", "ArtifactAlias", "ArtifactStage", "Dataset", "DatasetVersion", "Report", "Sweep", "SweepTrial", "LlmSpan", "LlmScore", "LlmEvalSet", "LlmEvalItem", "LlmEvalRun", "LlmEvalResult"]
+__all__ = ["Base", "User", "OidcState", "AuthSession", "ApiToken", "Invite", "Org", "OrgMember", "Project", "ProjectMember", "Run", "RunGrant", "RunSession", "Metric", "RunTable", "Media", "Source", "EventFile", "Layout", "Annotation", "Flow", "FlowRun", "RunGraph", "GraphRun", "GraphNodeRun", "ExecJob", "RunHealth", "GitSync", "Notification", "Task", "Setting", "Audit", "ComputeAccount", "Artifact", "ArtifactLink", "ArtifactAlias", "ArtifactStage", "Dataset", "DatasetVersion", "Report", "Sweep", "SweepTrial", "LlmSpan", "LlmScore", "LlmEvalSet", "LlmEvalItem", "LlmEvalRun", "LlmEvalResult", "Deployment", "DriftCheck"]

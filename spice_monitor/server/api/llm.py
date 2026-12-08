@@ -225,3 +225,17 @@ async def run_eval_set(set_id: str, body: EvalRunIn,
             state="failed" if error else "complete")
         await conn.commit()
     return done
+
+
+@router.get("/llm/eval-runs/{run_id}/slices")
+async def eval_run_slices(run_id: str, slice_key: str = "slice",
+                          who: rbac.Principal = Depends(principal),
+                          conn: AsyncSession = Depends(db)):
+    run = await evals_store.get_run(conn, run_id, with_results=True)
+    if run is None:
+        raise HTTPException(404, "eval run not found")
+    await _project(conn, who, run["project_id"])
+    items = await evals_store.items_for(conn, run["set_id"])
+    by_id = {it["id"]: it for it in items}
+    return {"run_id": run_id, "slice_key": slice_key,
+            "slices": evals_store.slice_breakdown(run, by_id, slice_key)}

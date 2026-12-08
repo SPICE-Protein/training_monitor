@@ -554,7 +554,8 @@ def test_graph_create_validate_run_and_list(client):
     pid = _project(client)["id"]
     catalog = client.get("/api/v1/graphs/nodes").json()["nodes"]
     assert [node["type"] for node in catalog] == [
-        "run", "session", "eval", "state", "condition", "merge", "note"]
+        "run", "session", "eval", "state", "condition", "merge", "note",
+        "container"]
 
     bad = client.post(f"/api/v1/projects/{pid}/graphs", json={
         "name": "broken",

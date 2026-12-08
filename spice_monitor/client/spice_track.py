@@ -239,6 +239,7 @@ from dataclasses import dataclass, field
 MODES = ("online", "offline", "disabled")
 DEFAULT_SERVER = "http://127.0.0.1:8080"
 DEFAULT_FLUSH_SECONDS = 5.0
+DEFAULT_TELEMETRY_SECONDS = 15.0
 DEFAULT_TIMEOUT = 10.0
 DEFAULT_RETRIES = 4
 DEFAULT_SPOOL_BYTES = 100 * 1024 * 1024
@@ -270,9 +271,18 @@ class Settings:
     mode: str = "online"
     spool_dir: str = ""
     flush_seconds: float = DEFAULT_FLUSH_SECONDS
+    telemetry_interval: float = DEFAULT_TELEMETRY_SECONDS
     timeout: float = DEFAULT_TIMEOUT
     retries: int = DEFAULT_RETRIES
     spool_bytes: int = DEFAULT_SPOOL_BYTES
+    rank: int | None = None
+    world_size: int | None = None
+    group: str = ""
+    seed: int | None = None
+
+    @property
+    def is_primary_rank(self) -> bool:
+        return self.rank is None or self.rank == 0
 
     @property
     def display_name(self) -> str:
@@ -291,15 +301,28 @@ class Settings:
         stem = f"{_slug(self.project)}_{_slug(self.run)}"
         return os.path.join(self.spool_dir, stem + ".jsonl")
 
+def _opt_int(value, env_name: str) -> int | None:
+    if value is not None:
+        return int(value)
+    raw = os.environ.get(env_name)
+    if raw is not None and raw.lstrip("-").isdigit():
+        return int(raw)
+    return None
+
 def resolve(*, server: str | None = None, token: str | None = None,
             project: str | None = None, run: str | None = None,
             name: str | None = None, config: dict | None = None,
             tags: list[str] | None = None, mode: str | None = None,
             spool_dir: str | None = None,
             flush_seconds: float | None = None,
+            telemetry_interval: float | None = None,
             timeout: float | None = None,
             retries: int | None = None,
-            spool_bytes: int | None = None) -> Settings:
+            spool_bytes: int | None = None,
+            rank: int | None = None,
+            world_size: int | None = None,
+            group: str | None = None,
+            seed: int | None = None) -> Settings:
     """Merge arguments, environment variables and defaults."""
     mode = (mode or os.environ.get("SPICE_MONITOR_MODE") or "online").lower()
     if mode not in MODES:
@@ -315,6 +338,22 @@ def resolve(*, server: str | None = None, token: str | None = None,
     if mode == "online" and not token:
         raise ConfigError(
             "token is required for online mode (SPICE_MONITOR_TOKEN)")
+    resolved_rank = _opt_int(rank, "RANK")
+    resolved_world = _opt_int(world_size, "WORLD_SIZE")
+    resolved_group = (group or os.environ.get("SPICE_GROUP") or "").strip()
+    if not resolved_group and resolved_world and resolved_world > 1:
+        addr = os.environ.get("MASTER_ADDR", "")
+        port = os.environ.get("MASTER_PORT", "")
+        if addr:
+            resolved_group = f"{addr}:{port}" if port else addr
+    if telemetry_interval is not None:
+        tel_sec = float(telemetry_interval)
+    else:
+        raw_tel = os.environ.get("SPICE_MONITOR_TELEMETRY_INTERVAL")
+        try:
+            tel_sec = float(raw_tel) if raw_tel is not None else DEFAULT_TELEMETRY_SECONDS
+        except ValueError:
+            tel_sec = DEFAULT_TELEMETRY_SECONDS
     return Settings(
         server=server, token=token, project=project, run=run,
         name=name or run, config=dict(config or {}),
@@ -323,10 +362,15 @@ def resolve(*, server: str | None = None, token: str | None = None,
         or _cache_root(),
         flush_seconds=float(flush_seconds if flush_seconds is not None
                             else DEFAULT_FLUSH_SECONDS),
+        telemetry_interval=tel_sec,
         timeout=float(timeout if timeout is not None else DEFAULT_TIMEOUT),
         retries=int(retries if retries is not None else DEFAULT_RETRIES),
         spool_bytes=int(spool_bytes if spool_bytes is not None
-                        else DEFAULT_SPOOL_BYTES))
+                        else DEFAULT_SPOOL_BYTES),
+        rank=resolved_rank,
+        world_size=resolved_world,
+        group=resolved_group,
+        seed=seed)
 
 
 # ---------------------------------------------------------------- provenance
@@ -365,8 +409,8 @@ def command_line(argv: list[str] | None = None) -> str:
             out.append(shlex.quote(arg))
     return " ".join(out)[:2000]
 
-def _git_provenance(cwd: str) -> dict:
-    """Commit, branch and dirty flag when the current directory is a repo."""
+def _git_provenance(cwd: str, *, capture_diff: bool = True) -> dict:
+    """Commit, branch, dirty flag and optional patch when inside a repo."""
     def git(*args):
         try:
             out = subprocess.run(["git", "-C", cwd, *args], capture_output=True,
@@ -378,28 +422,89 @@ def _git_provenance(cwd: str) -> dict:
     commit = git("rev-parse", "HEAD")
     if not commit:
         return {}
-    found = {
+    found: dict = {
         "git_commit": commit,
         "git_branch": git("rev-parse", "--abbrev-ref", "HEAD") or "",
     }
     dirty = git("status", "--porcelain")
     if dirty is not None:
         found["git_dirty"] = bool(dirty)
+        if dirty and capture_diff:
+            patch = git("diff", "HEAD")
+            if patch:
+                cap = 256 * 1024
+                if len(patch) > cap:
+                    patch = patch[:cap] + "\n... [truncated]"
+                found["git_patch"] = patch
     root = git("rev-parse", "--show-toplevel")
     if root:
         found["git_root"] = root
     return found
 
-def collect_provenance(cwd: str | None = None) -> dict:
+_ENV_PREFIXES = ("TORCH_", "NCCL_", "CUDA_", "HF_", "SPICE_ADAPTER")
+_ENV_EXACT = {"OMP_NUM_THREADS", "MKL_NUM_THREADS", "CONTAINER_IMAGE",
+              "IMAGE_TAG", "PYTHONHASHSEED"}
+
+def _env_provenance() -> dict[str, str]:
+    out: dict[str, str] = {}
+    for key, val in os.environ.items():
+        if not (key in _ENV_EXACT or key.startswith(_ENV_PREFIXES)):
+            continue
+        if _SECRET_FLAG.search(key):
+            out[key] = "***"
+        else:
+            out[key] = str(val)[:512]
+    return out
+
+def _dist_provenance() -> dict:
+    dist: dict = {}
+    for key, env_name in (("rank", "RANK"), ("local_rank", "LOCAL_RANK"),
+                          ("world_size", "WORLD_SIZE")):
+        raw = os.environ.get(env_name)
+        if raw is not None and raw.lstrip("-").isdigit():
+            dist[key] = int(raw)
+    for key, env_name in (("master_addr", "MASTER_ADDR"),
+                          ("master_port", "MASTER_PORT")):
+        raw = os.environ.get(env_name)
+        if raw:
+            dist[key] = raw
+    if not dist:
+        return {}
+    if dist.get("world_size", 1) <= 1 and "rank" not in dist:
+        return {}
+    return dist
+
+def _lockfile_provenance(roots: list[str]) -> dict[str, str]:
+    import hashlib
+    for base in roots:
+        if not base:
+            continue
+        for name in ("uv.lock", "poetry.lock", "requirements.txt"):
+            path = os.path.join(base, name)
+            if os.path.isfile(path):
+                try:
+                    h = hashlib.sha256()
+                    with open(path, "rb") as fh:
+                        for chunk in iter(lambda: fh.read(65536), b""):
+                            h.update(chunk)
+                    return {"name": name, "sha256": h.hexdigest()}
+                except OSError:
+                    continue
+    return {}
+
+def collect_provenance(cwd: str | None = None, *,
+                       capture_diff: bool = True,
+                       capture_env: bool = True) -> dict:
     """Every field a run card can show, with empty probes left out."""
-    found = {
+    work_dir = cwd or os.getcwd()
+    found: dict = {
         "command": command_line(),
-        "cwd": cwd or os.getcwd(),
+        "cwd": work_dir,
         "host": socket.gethostname(),
         "platform": platform.platform(),
         "python": platform.python_version(),
     }
-    found.update(_git_provenance(found["cwd"]))
+    found.update(_git_provenance(work_dir, capture_diff=capture_diff))
     torch = sys.modules.get("torch")
     if torch is None:
         try:
@@ -408,7 +513,9 @@ def collect_provenance(cwd: str | None = None) -> dict:
             torch = None
     packages = {}
     for name in ("torch", "lightning", "pytorch_lightning", "transformers",
-                 "tensorflow", "keras", "jax", "numpy"):
+                 "accelerate", "deepspeed", "vllm", "peft", "trl", "datasets",
+                 "safetensors", "timm", "onnx", "tensorflow", "keras", "jax",
+                 "numpy", "scipy", "sklearn", "optuna", "ray"):
         module = sys.modules.get(name)
         version = getattr(module, "__version__", None) if module else None
         if version:
@@ -428,6 +535,16 @@ def collect_provenance(cwd: str | None = None) -> dict:
             pass
     if packages:
         found["packages"] = packages
+    if capture_env:
+        env = _env_provenance()
+        if env:
+            found["env"] = env
+        lock = _lockfile_provenance([work_dir, found.get("git_root", "")])
+        if lock:
+            found["lockfile"] = lock
+    dist = _dist_provenance()
+    if dist:
+        found["dist"] = dist
     return {key: value for key, value in found.items()
             if value not in ("", None, [], {})}
 
@@ -558,12 +675,7 @@ class SyncTransport:
 
     def put_file_url(self, url: str, file_path: str, content_type: str = "",
                      headers: dict | None = None) -> Reply:
-        """PUT a file to a signed URL that carries its own authorization.
-
-        The monitor's bearer token must not go to the bucket, so this path
-        bypasses `_send` and its auth headers. A checkpoint is read from disk
-        in blocks by http.client, never assembled in memory.
-        """
+        """PUT a file to a signed URL that carries its own authorization."""
         try:
             size = os.path.getsize(file_path)
         except OSError:
@@ -628,10 +740,6 @@ class SyncTransport:
 
     def get_json(self, path: str, params: dict | None = None) -> Reply:
         return self._send("GET", path, params=params)
-
-    def delete(self, path: str) -> Reply:
-        return self._send("DELETE", path, data=b"{}",
-                          headers={"Content-Type": "application/json"})
 
     def close(self) -> None:
         pass
@@ -790,6 +898,220 @@ class Writer:
         return sum(len(str(record)) + 16 for record in records)
 
 
+# ---------------------------------------------------------------- telemetry
+
+import os
+import shutil
+import subprocess
+import threading
+import time
+from typing import Callable
+
+_NVIDIA_QUERY = (
+    "index,utilization.gpu,memory.used,memory.total,"
+    "temperature.gpu,power.draw"
+)
+
+class _CpuState:
+    def __init__(self) -> None:
+        self.prev_total = 0
+        self.prev_idle = 0
+
+    def sample(self) -> dict[str, float]:
+        try:
+            with open("/proc/stat", "r", encoding="utf-8") as fh:
+                line = fh.readline()
+        except OSError:
+            if hasattr(os, "getloadavg"):
+                try:
+                    load1, _, _ = os.getloadavg()
+                    cpus = os.cpu_count() or 1
+                    return {"sys/cpu_pct": round(min(100.0, load1 / cpus * 100.0), 2)}
+                except OSError:
+                    return {}
+            return {}
+        parts = line.split()
+        if len(parts) < 5 or parts[0] != "cpu":
+            return {}
+        vals = [int(x) for x in parts[1:8] if x.isdigit()]
+        if len(vals) < 4:
+            return {}
+        idle = vals[3] + (vals[4] if len(vals) > 4 else 0)
+        total = sum(vals)
+        out: dict[str, float] = {}
+        if self.prev_total > 0 and total > self.prev_total:
+            dt = total - self.prev_total
+            di = max(0, idle - self.prev_idle)
+            out["sys/cpu_pct"] = round((1.0 - di / dt) * 100.0, 2)
+        self.prev_total = total
+        self.prev_idle = idle
+        return out
+
+def _sample_memory() -> dict[str, float]:
+    try:
+        with open("/proc/meminfo", "r", encoding="utf-8") as fh:
+            info: dict[str, int] = {}
+            for line in fh:
+                key, _, rest = line.partition(":")
+                if key in ("MemTotal", "MemAvailable"):
+                    num = rest.strip().split()[0]
+                    if num.isdigit():
+                        info[key] = int(num)
+                if len(info) == 2:
+                    break
+    except OSError:
+        return {}
+    total_kb = info.get("MemTotal", 0)
+    avail_kb = info.get("MemAvailable", 0)
+    if total_kb <= 0:
+        return {}
+    used_mb = (total_kb - avail_kb) / 1024.0
+    pct = (total_kb - avail_kb) / total_kb * 100.0
+    return {
+        "sys/ram_used_mb": round(used_mb, 1),
+        "sys/ram_pct": round(pct, 2),
+    }
+
+def _sample_gpus_pynvml() -> dict[str, float] | None:
+    try:
+        import pynvml  # type: ignore[import-not-found]
+    except Exception:
+        return None
+    try:
+        pynvml.nvmlInit()
+        count = pynvml.nvmlDeviceGetCount()
+        out: dict[str, float] = {}
+        for idx in range(min(count, 16)):
+            handle = pynvml.nvmlDeviceGetHandleByIndex(idx)
+            prefix = f"sys/gpu{idx}"
+            try:
+                util = pynvml.nvmlDeviceGetUtilizationRates(handle)
+                out[f"{prefix}/util"] = float(util.gpu)
+            except Exception:
+                pass
+            try:
+                mem = pynvml.nvmlDeviceGetMemoryInfo(handle)
+                if mem.total:
+                    out[f"{prefix}/mem_used_mb"] = round(mem.used / (1024 * 1024), 1)
+                    out[f"{prefix}/mem_pct"] = round(mem.used / mem.total * 100.0, 2)
+            except Exception:
+                pass
+            try:
+                temp = pynvml.nvmlDeviceGetTemperature(
+                    handle, pynvml.NVML_TEMPERATURE_GPU)
+                out[f"{prefix}/temp_c"] = float(temp)
+            except Exception:
+                pass
+            try:
+                power = pynvml.nvmlDeviceGetPowerUsage(handle)
+                out[f"{prefix}/power_w"] = round(power / 1000.0, 1)
+            except Exception:
+                pass
+        return out
+    except Exception:
+        return None
+
+def _float_or_none(text: str) -> float | None:
+    s = text.strip()
+    if not s or s.lower() in ("[n/a]", "n/a", "[not supported]"):
+        return None
+    try:
+        return float(s)
+    except ValueError:
+        return None
+
+def _sample_gpus_smi() -> dict[str, float]:
+    if not shutil.which("nvidia-smi"):
+        return {}
+    try:
+        res = subprocess.run(
+            ["nvidia-smi", f"--query-gpu={_NVIDIA_QUERY}",
+             "--format=csv,noheader,nounits"],
+            capture_output=True, text=True, timeout=2,
+        )
+    except (OSError, subprocess.TimeoutExpired):
+        return {}
+    if res.returncode != 0:
+        return {}
+    out: dict[str, float] = {}
+    for line in res.stdout.splitlines():
+        parts = [p.strip() for p in line.split(",")]
+        if len(parts) < 6:
+            continue
+        idx = parts[0]
+        if not idx.isdigit():
+            continue
+        prefix = f"sys/gpu{idx}"
+        util = _float_or_none(parts[1])
+        mem_used = _float_or_none(parts[2])
+        mem_total = _float_or_none(parts[3])
+        temp = _float_or_none(parts[4])
+        power = _float_or_none(parts[5])
+        if util is not None:
+            out[f"{prefix}/util"] = util
+        if mem_used is not None:
+            out[f"{prefix}/mem_used_mb"] = round(mem_used, 1)
+            if mem_total and mem_total > 0:
+                out[f"{prefix}/mem_pct"] = round(mem_used / mem_total * 100.0, 2)
+        if temp is not None:
+            out[f"{prefix}/temp_c"] = temp
+        if power is not None:
+            out[f"{prefix}/power_w"] = round(power, 1)
+    return out
+
+_DEFAULT_CPU = _CpuState()
+
+def sample_system(cpu_state: _CpuState | None = None) -> dict[str, float]:
+    """Return a flat dict of `sys/*` hardware metrics."""
+    cpu = cpu_state or _DEFAULT_CPU
+    metrics: dict[str, float] = {}
+    metrics.update(cpu.sample())
+    metrics.update(_sample_memory())
+    gpus = _sample_gpus_pynvml()
+    if gpus is None:
+        gpus = _sample_gpus_smi()
+    metrics.update(gpus)
+    return metrics
+
+class TelemetrySampler:
+    """Periodically sample hardware metrics into a `Writer`."""
+
+    def __init__(self, writer, interval_seconds: float = 15.0,
+                 step_fn: Callable[[], float] | None = None):
+        self._writer = writer
+        self._interval = max(1.0, float(interval_seconds))
+        self._step_fn = step_fn or (lambda: 0.0)
+        self._cpu = _CpuState()
+        self._stop = threading.Event()
+        self._thread: threading.Thread | None = None
+
+    def start(self) -> None:
+        if self._thread is not None:
+            return
+        # Prime CPU counters so the first tick has a valid delta.
+        self._cpu.sample()
+        self._thread = threading.Thread(
+            target=self._loop, name="spice-telemetry", daemon=True)
+        self._thread.start()
+
+    def stop(self, timeout: float = 2.0) -> None:
+        self._stop.set()
+        if self._thread is not None and self._thread.is_alive():
+            self._thread.join(timeout=timeout)
+        self._thread = None
+
+    def _loop(self) -> None:
+        while not self._stop.wait(self._interval):
+            try:
+                metrics = sample_system(self._cpu)
+                if metrics:
+                    step = float(self._step_fn())
+                    self._writer.submit(points(step, metrics, time.time()))
+            except Exception:
+                # Never crash the training process because of telemetry.
+                pass
+
+
 # ---------------------------------------------------------------- run
 
 import atexit
@@ -808,15 +1130,31 @@ class Run:
                           retries=settings.retries)
             if settings.online else None))
         self._config = dict(settings.config)
+        if settings.group and "group" not in self._config:
+            self._config["group"] = settings.group
+        if settings.rank is not None and "rank" not in self._config:
+            self._config["rank"] = settings.rank
+        if settings.world_size is not None and "world_size" not in self._config:
+            self._config["world_size"] = settings.world_size
+        if settings.seed is not None and "seed" not in self._config:
+            self._config["seed"] = settings.seed
+        self._last_step = 0.0
         self.writer: Writer | None = None
         if not settings.disabled:
             self.writer = Writer(
                 self.transport, settings.project, settings.run,
                 Spool(settings.spool_path, settings.spool_bytes),
                 settings.flush_seconds)
+        self._telemetry: TelemetrySampler | None = None
+        if self.writer is not None and settings.telemetry_interval > 0:
+            self._telemetry = TelemetrySampler(
+                self.writer, settings.telemetry_interval,
+                step_fn=lambda: self._last_step)
         self._open()
         if self.writer is not None:
             self.writer.start()
+        if self._telemetry is not None:
+            self._telemetry.start()
         atexit.register(self._at_exit)
 
     # ---------------------------------------------------------------- write
@@ -830,6 +1168,7 @@ class Run:
         """
         if self._closed or self.writer is None:
             return
+        self._last_step = float(step)
         payload = dict(metrics or {})
         payload.update(values)
         self.writer.submit(points(step, payload))
@@ -878,6 +1217,8 @@ class Run:
         the next run with the same key will send them.
         """
         if not self._closed:
+            if self._telemetry is not None:
+                self._telemetry.stop()
             self.sync()
             if self.transport is not None:
                 self._post(self._base + "/ingest/heartbeat",
@@ -915,16 +1256,7 @@ class Run:
     def log_artifact(self, name: str, path: str | None = None, *,
                      uri: str = "", kind: str = "file",
                      role: str = "output") -> bool:
-        """Register an input or output of this run in the project registry.
-
-        With `path` the bytes go to the configured storage backend; with
-        `uri` only the pointer is recorded. An input registered before
-        training and an output after it fills in the lineage graph.
-
-        When the backend can sign an upload the bytes go straight to the
-        bucket. That is what lets a checkpoint larger than the proxy's
-        request limit through; otherwise the monitor receives the body.
-        """
+        """Register an input or output of this run in the project registry."""
         if self.transport is None:
             return False
         query = {"name": name, "kind": kind, "run": self.settings.run,
@@ -943,7 +1275,6 @@ class Run:
         return reply.ok
 
     def _upload_direct(self, path: str, query: dict) -> bool:
-        """Try the signed-upload path; False means fall back to the proxy."""
         try:
             size = os.path.getsize(path)
         except OSError:
@@ -965,12 +1296,6 @@ class Run:
             "meta": {"mime": mime}})
 
     def _upload_chunked(self, path: str, query: dict) -> bool:
-        """Send a file in pieces when no backend can sign an upload.
-
-        Each request stays under the proxy's limit, which is the reason this
-        path exists at all. False means this server has no chunk route and
-        the caller should use the single-request fallback.
-        """
         try:
             size = os.path.getsize(path)
         except OSError:
@@ -997,9 +1322,6 @@ class Run:
                     reply = self.transport.put_bytes(
                         base, block, {"offset": offset})
                     if reply.status == 409:
-                        # A retried request may have committed before the
-                        # connection dropped; the server says how far it got.
-                        # FastAPI nests an HTTPException's dict under `detail`.
                         body = reply.json()
                         received = body.get("received")
                         if received is None \
@@ -1051,9 +1373,10 @@ class Run:
             body["run"] = run
         return self._post(self._base + "/files/import", body)
 
-    def log_dataset(self, name: str, path: str, *, note: str = "",
-                    description: str = "") -> bool:
-        """Register a directory as a dataset version.
+    def log_dataset(self, name: str, path: str = "", *, note: str = "",
+                    description: str = "", stats: dict | None = None,
+                    external_uri: str = "") -> bool:
+        """Register a directory or external URI as a dataset version.
 
         The manifest records each file's relative path, sha256 and size.
         Registering identical contents twice returns the existing version,
@@ -1061,16 +1384,20 @@ class Run:
         """
         if self.transport is None:
             return False
-        manifest = _manifest(path)
-        if not manifest:
+        manifest = _manifest(path) if path else []
+        if not manifest and not external_uri:
             return False
         made = self._send_json(self._base + "/datasets",
                                {"name": name, "description": description})
         if not made or not made.get("id"):
             return False
+        body: dict = {"manifest": manifest, "note": note}
+        if stats:
+            body["stats"] = stats
+        if external_uri:
+            body["external_uri"] = external_uri
         out = self._send_json(
-            f"{self._base}/datasets/{made['id']}/versions",
-            {"manifest": manifest, "note": note})
+            f"{self._base}/datasets/{made['id']}/versions", body)
         return out is not None
 
     # -------------------------------------------------------------- private

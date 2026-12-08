@@ -87,6 +87,21 @@ NODE_TYPES = [
         "fields": [{"name": "text", "label": "Text", "type": "textarea"}],
         "ports_out": [],
     },
+    {
+        "type": "container",
+        "title": "Container Step",
+        "description": "Run a containerised step (preprocess, export, eval) with optional step caching.",
+        "fields": [
+            {"name": "image", "label": "Container image", "type": "text",
+             "required": True, "placeholder": "python:3.11-slim"},
+            {"name": "command", "label": "Command", "type": "text",
+             "required": True, "placeholder": "python preprocess.py"},
+            {"name": "cache", "label": "Enable step cache", "type": "bool"},
+            {"name": "adapter", "label": "Adapter (k8s or docker)",
+             "type": "text", "placeholder": "docker"},
+        ],
+        "outputs": ["container"],
+    },
 ]
 
 _BY_TYPE = {node["type"]: node for node in NODE_TYPES}

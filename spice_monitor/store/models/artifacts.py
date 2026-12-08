@@ -103,5 +103,7 @@ class DatasetVersion(Base):
     manifest: Mapped[str] = mapped_column(Text, nullable=False, server_default="[]")
     n_files: Mapped[int] = mapped_column(Integer, nullable=False, server_default="0")
     size: Mapped[int] = mapped_column(Integer, nullable=False, server_default="0")
+    external_uri: Mapped[str] = mapped_column(Text, nullable=False, server_default="")
+    stats: Mapped[str] = mapped_column(Text, nullable=False, server_default="{}")
     note: Mapped[str] = mapped_column(Text, nullable=False, server_default="")
     created_at: Mapped[float] = mapped_column(Float, nullable=False)

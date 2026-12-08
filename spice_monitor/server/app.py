@@ -59,6 +59,7 @@ def create_app(db_path: str, frontend_dir: str | None = None,
         await _resume_exec_jobs(app)
         from ..exec.git_workspace import reset_interrupted
         await reset_interrupted(app.state.db_path)
+        from ..exec.flow.cron import CronScheduler
         from ..exec.health import HealthScheduler
         from ..exec.refill import RefillScheduler
 
@@ -71,6 +72,9 @@ def create_app(db_path: str, frontend_dir: str | None = None,
         tasks.append(asyncio.create_task(
             HealthScheduler(app.state.db_path).run_forever(),
             name="health-scheduler"))
+        tasks.append(asyncio.create_task(
+            CronScheduler(app.state.db_path).run_forever(),
+            name="cron-scheduler"))
         try:
             yield
         finally:
@@ -121,6 +125,8 @@ def create_app(db_path: str, frontend_dir: str | None = None,
         return await call_next(request)
 
     app.include_router(api.router)
+    from .api import compat
+    app.include_router(compat.router)
     app.include_router(scim.router)
 
     @app.get("/api/v1/health")

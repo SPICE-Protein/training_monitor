@@ -14,11 +14,11 @@ from __future__ import annotations
 
 from fastapi import APIRouter
 
-from . import (administration, alerts, artifacts, authentication,
+from . import (administration, alerts, artifacts, authentication, batch,
                cluster_keys, compute, datasets, execution, files, flows, git,
                imports, layouts, llm, notifications, organisations,
                panel_catalog, profiles, projects, reports, run_graphs, runs,
-               smtp, storage, sweeps, tasks)
+               serving, smtp, storage, sweeps, tasks)
 from . import jobs
 from .access import _project
 from .jobs import _start_runner, _track_task, start_job
@@ -26,11 +26,11 @@ from .runs import MEDIA_MAX_BYTES
 from .schemas import HeartbeatIn, IngestIn
 
 router = APIRouter(prefix="/api/v1")
-for module in (authentication, administration, cluster_keys, compute, smtp,
+for module in (authentication, administration, batch, cluster_keys, compute, smtp,
                storage, alerts, organisations, profiles, projects, files, git,
                tasks, runs, imports, llm, notifications, panel_catalog,
                execution, layouts, flows, run_graphs, artifacts, reports,
-               datasets, sweeps):
+               datasets, sweeps, serving):
     router.include_router(module.router)
 
 __all__ = ["router", "start_job", "_start_runner", "_track_task", "_project",

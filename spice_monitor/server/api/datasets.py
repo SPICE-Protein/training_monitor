@@ -71,7 +71,9 @@ async def add_dataset_version(pid: str, did: str, body: DatasetVersionIn,
         raise HTTPException(404, "dataset not found")
     try:
         version, created = await datasets_store.add_version(
-            conn, did, body.manifest, body.note)
+            conn, did, body.manifest, body.note,
+            external_uri=body.external_uri, stats=body.stats,
+            total_files=body.total_files, total_bytes=body.total_bytes)
     except ValueError as exc:
         raise HTTPException(400, str(exc)) from exc
     await conn.commit()

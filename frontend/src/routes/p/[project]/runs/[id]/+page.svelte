@@ -181,13 +181,13 @@
 		const id = page.params.id;
 		(async () => {
 			try {
-				const out = await api.get<{ run: Run; keys: string[] }>(`/api/v1/runs/${id}`);
+				const [out, { projects }, { profiles }] = await Promise.all([
+					api.get<{ run: Run; keys: string[] }>(`/api/v1/runs/${id}`),
+					api.cachedGet<{ projects: Project[] }>('/api/v1/projects'),
+					api.cachedGet<{ profiles: Profile[] }>('/api/v1/profiles', 60000)
+				]);
 				run = out.run;
 				keys = out.keys;
-				const [{ projects }, { profiles }] = await Promise.all([
-					api.get<{ projects: Project[] }>('/api/v1/projects'),
-					api.get<{ profiles: Profile[] }>('/api/v1/profiles')
-				]);
 				project = projects.find((p) => p.slug === slug || p.id === slug) ?? null;
 				profile = profiles.find((item) => item.key === project?.kind) ?? null;
 				loadShares();
@@ -202,8 +202,8 @@
 					selected = keys.filter((k) => wanted.includes(k));
 				}
 				if (!selected.length) selected = keys.slice(0, 3);
-				await loadSeries();
-				const [tableList, notes, mediaOut, logOut, artifactOut, healthOut] = await Promise.all([
+				const [, tableList, notes, mediaOut, logOut, artifactOut, healthOut] = await Promise.all([
+					loadSeries(),
 					api.get<{ tables: { kind: string }[] }>(`/api/v1/runs/${id}/tables`),
 					api.get<{ annotations: any[] }>(`/api/v1/runs/${id}/annotations`),
 					api.get<{ media: Media[] }>(`/api/v1/runs/${id}/media?limit=100`),

@@ -206,7 +206,44 @@ async def run_metrics(run_id: str, body: MetricsIn,
 async def get_run(run_id: str, who: rbac.Principal = Depends(principal),
                   conn: AsyncSession = Depends(db)):
     run = await _run(conn, who, run_id)
-    return {"run": run, "keys": await metrics.keys(conn, run_id)}
+    group = (run.get("config") or {}).get("group")
+    group_runs: list[dict] = []
+    if group:
+        peers = await runs_store.list_runs(conn, run["project_id"], limit=200)
+        group_runs = [
+            {"id": p["id"], "key": p["key"], "name": p["name"],
+             "state": p["state"],
+             "rank": (p.get("config") or {}).get("rank"),
+             "world_size": (p.get("config") or {}).get("world_size")}
+            for p in peers if (p.get("config") or {}).get("group") == group
+        ]
+    return {"run": run, "keys": await metrics.keys(conn, run_id),
+            "group_runs": group_runs}
+
+
+@router.post("/runs/{run_id}/reproduce")
+async def reproduce_run(run_id: str, body: dict | None = None,
+                        who: rbac.Principal = Depends(principal),
+                        conn: AsyncSession = Depends(db)):
+    """Build (and optionally launch) a reproducible job spec from a past run."""
+    run = await _run(conn, who, run_id)
+    cfg = dict(run.get("config") or {})
+    prov = dict(cfg.pop("provenance", {}) or {})
+    payload = dict(body or {})
+    new_key = str(payload.get("run_key") or f"{run['key']}-repro")
+    spec = {
+        "run_key": new_key,
+        "command": prov.get("command") or "",
+        "git_commit": prov.get("git_commit") or "",
+        "git_branch": prov.get("git_branch") or "",
+        "git_patch": prov.get("git_patch") or "",
+        "env": prov.get("env") or {},
+        "lockfile": prov.get("lockfile") or {},
+        "seed": cfg.get("seed"),
+        "config": cfg,
+    }
+    return {"source_run_id": run_id, "source_run_key": run["key"],
+            "reproduce": spec}
 
 
 @router.get("/runs/{run_id}/metrics")
