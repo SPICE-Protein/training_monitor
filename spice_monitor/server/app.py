@@ -75,9 +75,15 @@ def create_app(db_path: str, frontend_dir: str | None = None,
         tasks.append(asyncio.create_task(
             CronScheduler(app.state.db_path).run_forever(),
             name="cron-scheduler"))
+        mcp_cm = None
+        if getattr(app.state, "mcp_server", None) is not None:
+            mcp_cm = app.state.mcp_server.session_manager.run()
+            await mcp_cm.__aenter__()
         try:
             yield
         finally:
+            if mcp_cm is not None:
+                await mcp_cm.__aexit__(None, None, None)
             if manager is not None:
                 manager.stop()
             tasks += list(app.state.runner_tasks.values())
@@ -128,6 +134,15 @@ def create_app(db_path: str, frontend_dir: str | None = None,
     from .api import compat
     app.include_router(compat.router)
     app.include_router(scim.router)
+    try:
+        from .. import mcp_server
+    except ImportError:
+        mcp_server = None
+    if mcp_server is not None:
+        app.state.mcp_server = mcp_server.server
+        app.mount("/mcp", mcp_server.mount_remote(app))
+    else:
+        app.state.mcp_server = None
 
     @app.get("/api/v1/health")
     async def health():
