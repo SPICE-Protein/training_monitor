@@ -15,7 +15,7 @@ from spice_monitor.adapters.k8s import K8sAdapter
 from spice_monitor.adapters.ssh_pool import SshPoolAdapter
 from spice_monitor.auth import passwords
 from spice_monitor.exec import health as health_exec
-from spice_monitor.exec.flow.cron import cron_matches
+from spice_monitor.exec.flow.cron import CronScheduler, cron_matches
 from spice_monitor.exec.graph import nodes as graph_nodes
 from spice_monitor.server.app import create_app
 from spice_monitor.store import evals as evals_store
@@ -120,6 +120,53 @@ def test_cron_matches():
     assert cron_matches("30 14 * * *", when) is True
     assert cron_matches("*/15 * * * *", when) is True
     assert cron_matches("0 12 * * *", when) is False
+
+
+def test_cron_scheduler_tick_records_run(tmp_path):
+    import asyncio
+    import time
+
+    from spice_monitor.store import flows as flows_store
+
+    db_path = str(tmp_path / "cron.db")
+    init_sync(db_path)
+
+    async def scenario():
+        async with connect(db_path) as conn:
+            now = time.time()
+            await orgs.create(conn, "org-1", "lab", "Lab", now)
+            await projects.create(
+                conn, "proj-1", "org-1", "exp", "Exp", "", "generic", {}, None, now)
+            proj_id = "proj-1"
+            # Non-cron flow should be skipped without error.
+            await flows_store.create(conn, proj_id, "non-cron", {
+                "nodes": [{"id": "t1", "type": "trigger", "data": {"event": "session.done"}}],
+                "edges": [],
+            })
+            # Matching cron flow should execute and record a flow_run.
+            await flows_store.create(conn, proj_id, "every-1430", {
+                "trigger": "cron",
+                "cron": "30 14 * * *",
+                "nodes": [
+                    {"id": "t1", "type": "trigger", "data": {"event": "manual"}},
+                    {"id": "a1", "type": "action", "data": {"action": "continue"}},
+                ],
+                "edges": [{"id": "e1", "source": "t1", "target": "a1"}],
+            })
+            await conn.commit()
+
+        sched = CronScheduler(db_path)
+        when = dt.datetime(2026, 12, 8, 14, 30, tzinfo=dt.timezone.utc)
+        ran = await sched.tick(when)
+        assert ran == 1
+
+        async with connect(db_path) as conn:
+            runs = await flows_store.list_runs(conn, proj_id)
+            assert len(runs) == 1
+            assert runs[0]["trigger"] == "cron"
+            assert runs[0]["status"] == "succeeded"
+
+    asyncio.run(scenario())
 
 
 def test_container_dag_node_catalog():

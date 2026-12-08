@@ -6,6 +6,7 @@ from __future__ import annotations
 import asyncio
 import datetime as dt
 import logging
+import time
 
 from sqlalchemy import select
 
@@ -87,7 +88,7 @@ class CronScheduler:
         async with connect(self.db_path) as conn:
             flow_rows = (await conn.execute(select(Flow))).scalars().all()
             for row in flow_rows:
-                flow = await flows_store.get(conn, row.id)
+                flow = await flows_store.get(conn, row.project_id, row.id)
                 if not flow:
                     continue
                 doc = flow.get("doc") or {}
@@ -99,21 +100,23 @@ class CronScheduler:
                 project = await projects_store.get(conn, flow["project_id"])
                 if not project:
                     continue
+                ctx = {
+                    "trigger": "cron", "cron": expr,
+                    "project": project["id"],
+                    "utc_minute": minute_key,
+                }
+                started = time.time()
                 try:
-                    outcome = run_graph(
-                        doc,
-                        {"trigger": "cron", "cron": expr,
-                         "project": project["id"],
-                         "utc_minute": minute_key},
-                    )
-                    await flows_store.record_run(
-                        conn, flow["id"], None, "cron",
-                        outcome["decision"], outcome["trace"], None)
+                    decision = run_graph(doc, dict(ctx))
+                    await flows_store.create_run(
+                        conn, flow["id"], project["id"], "cron",
+                        ctx, decision, "succeeded", started, time.time())
                     ran += 1
-                except FlowError as exc:
-                    await flows_store.record_run(
-                        conn, flow["id"], None, "cron",
-                        {"action": "noop", "reason": str(exc)}, [], str(exc))
+                except (FlowError, ValueError) as exc:
+                    await flows_store.create_run(
+                        conn, flow["id"], project["id"], "cron",
+                        ctx, {}, "failed", started, time.time(),
+                        str(exc)[:2000])
             await conn.commit()
         return ran
 
