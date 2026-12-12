@@ -1,4 +1,4 @@
-﻿<script lang="ts">
+<script lang="ts">
 	import { page } from '$app/state';
 	import { api, apiErrorMessage } from '#lib/api';
 	import PanelView from '#lib/panels/PanelView.svelte';
@@ -15,9 +15,29 @@
 	import { Layers, Maximize2, Plus, RefreshCw, Settings2, Trash2 } from 'lucide-svelte';
 	import { onMount } from 'svelte';
 
+	type RefillItem = {
+		key: string;
+		steps: number;
+		max_steps: number;
+		state: string;
+		complete: boolean;
+		blacklisted: boolean;
+		current: boolean;
+	};
+	type RefillState = {
+		enabled: boolean;
+		max_steps: number;
+		max_hours: number;
+		targets: string[];
+		active_job: { id: string; state: string; spec?: Record<string, any> } | null;
+		items: RefillItem[];
+	};
+
 	let project = $state<Project | null>(null);
 	let runs = $state<Run[]>([]);
 	let run = $state<Run | null>(null);
+	let refillState = $state<RefillState | null>(null);
+	let refillBusy = $state(false);
 	let layout = $state<LayoutDoc | null>(null);
 	let catalog = $state<PanelSpec[]>([]);
 	let series = $state<Record<string, [number, number | null][]>>({});
@@ -112,14 +132,16 @@
 				error = 'Project not found.';
 				return;
 			}
-			const [runList, layoutDoc, catalogOut] = await Promise.all([
+			const [runList, layoutDoc, catalogOut, refillOut] = await Promise.all([
 				api.get<{ runs: Run[] }>(`/api/v1/projects/${project.id}/runs`),
 				api.get<{ doc: LayoutDoc }>(`/api/v1/projects/${project.id}/layouts/default`),
-				api.cachedGet<{ panels: PanelSpec[] }>('/api/v1/panels', 60000)
+				api.cachedGet<{ panels: PanelSpec[] }>('/api/v1/panels', 60000),
+				api.get<RefillState>(`/api/v1/projects/${project.id}/refill`).catch(() => null)
 			]);
 			runs = runList.runs;
 			layout = layoutDoc.doc;
 			catalog = catalogOut.panels;
+			refillState = refillOut;
 			run = runs.find((r) => r.id === runParam) ?? runs[0] ?? null;
 			overlayIds = runsParam.split(',').filter((id) => runs.some((r) => r.id === id));
 			await Promise.all([loadRunData(), loadOverlay()]);
@@ -186,6 +208,38 @@
 			refreshedAt = Date.now();
 		} catch (err) {
 			error = apiErrorMessage(err);
+		}
+	}
+
+	async function refreshRefill() {
+		if (!project) return;
+		refillState = await api.get<RefillState>(`/api/v1/projects/${project.id}/refill`).catch(() => null);
+	}
+
+	async function toggleRefill() {
+		if (!project || !refillState || refillBusy) return;
+		refillBusy = true;
+		try {
+			refillState = await api.patch<RefillState>(`/api/v1/projects/${project.id}/refill`, {
+				enabled: !refillState.enabled
+			});
+		} catch (err) {
+			error = apiErrorMessage(err);
+		} finally {
+			refillBusy = false;
+		}
+	}
+
+	async function cancelActiveJob() {
+		if (!refillState?.active_job || refillBusy) return;
+		refillBusy = true;
+		try {
+			await api.post(`/api/v1/exec/jobs/${refillState.active_job.id}/actions`, { action: 'cancel' });
+			await Promise.all([refreshRefill(), loadRunData()]);
+		} catch (err) {
+			error = apiErrorMessage(err);
+		} finally {
+			refillBusy = false;
 		}
 	}
 
@@ -296,6 +350,49 @@
 				<Button variant="subtle" size="sm" href={`/wall/${project.slug}${run ? `?run=${run.id}` : ''}`}><Maximize2 size={13} /> Wall</Button>
 			</div>
 		</header>
+
+		{#if refillState && (refillState.enabled || refillState.targets.length > 0 || refillState.active_job)}
+			<Card class="mt-4" title="Execution & Auto Refill">
+				<div class="flex flex-wrap items-center justify-between gap-3">
+					<div class="flex flex-wrap items-center gap-2 text-xs">
+						<Badge tone={refillState.enabled ? 'success' : 'warning'}>
+							{refillState.enabled ? 'Auto Refill On' : 'Auto Refill Paused'}
+						</Badge>
+						{#if refillState.active_job}
+							<Badge tone="primary">
+								Job {refillState.active_job.id.slice(0, 6)} · {refillState.active_job.state}
+							</Badge>
+						{/if}
+						<span class="text-muted-foreground">
+							Target {refillState.max_steps.toLocaleString()} steps · {refillState.max_hours}h cap
+						</span>
+					</div>
+					<div class="flex flex-wrap items-center gap-2">
+						<Button variant="outline" size="sm" disabled={refillBusy} onclick={toggleRefill}>
+							{refillState.enabled ? 'Pause Refill' : 'Resume Refill'}
+						</Button>
+						{#if refillState.active_job}
+							<Button variant="outline" size="sm" disabled={refillBusy} onclick={cancelActiveJob}>
+								Cancel Job
+							</Button>
+						{/if}
+					</div>
+				</div>
+				{#if refillState.items.length}
+					<div class="mt-3 flex flex-wrap gap-2">
+						{#each refillState.items as item (item.key)}
+							<div class="flex items-center gap-2 rounded-md border border-border bg-muted/30 px-2.5 py-1.5 text-xs">
+								<span class="font-mono font-medium">{item.key}</span>
+								<span class="text-muted-foreground">{item.steps}/{item.max_steps}</span>
+								<Badge tone={item.complete ? 'success' : item.blacklisted ? 'danger' : item.current ? 'primary' : 'muted'}>
+									{item.blacklisted ? 'blacklisted' : item.complete ? 'done' : item.current ? 'running' : item.state}
+								</Badge>
+							</div>
+						{/each}
+					</div>
+				{/if}
+			</Card>
+		{/if}
 
 		{#if !runs.length}
 			<Card class="mt-6" title="No runs yet">

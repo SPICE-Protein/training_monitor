@@ -6,16 +6,17 @@ import asyncio
 import json
 import time
 from fastapi import APIRouter, Body, Depends, HTTPException, Request, Response
+from fastapi.responses import StreamingResponse
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 from ...auth import rbac
 from ...sources import source_for
 from .. import table_views
 from ..uploads import body_to_blob
-from ...store import audit as audit_store, blobs, health as health_store, media, metrics, runs as runs_store, sweeps as sweeps_store, users as users_store
+from ...store import audit as audit_store, blobs, health as health_store, logs as logs_store, media, metrics, runs as runs_store, sweeps as sweeps_store, users as users_store
 from ...store.db import row as as_row, rows as as_rows, select_rows
 from ...store.models import Annotation, Run, RunTable
-from .schemas import HeartbeatIn, IngestIn, MetricsIn, RunIn, SessionBeatIn, ShareIn
+from .schemas import HeartbeatIn, IngestIn, LogIngestIn, MetricsIn, RunIn, SessionBeatIn, ShareIn
 from .access import _project, _run, _token_principal, db, principal
 
 MEDIA_MAX_BYTES = 25 * 1024 * 1024
@@ -71,8 +72,17 @@ async def ingest_metrics(pid: str, body: IngestIn,
     await conn.commit()
 
 
-@router.post("/projects/{pid}/ingest/heartbeat", status_code=204)
-async def ingest_heartbeat(pid: str, body: HeartbeatIn,
+async def _run_action(conn, run_id: str) -> str:
+    run = await runs_store.get(conn, run_id) or {}
+    state = str(run.get("state") or "").lower()
+    summary = run.get("summary") or {}
+    if state in ("canceled", "stopped") or summary.get("stop_requested"):
+        return "stop"
+    return "continue"
+
+
+@router.post("/projects/{pid}/ingest/heartbeat")
+async def ingest_heartbeat(pid: str, body: HeartbeatIn, request: Request,
                            who: rbac.Principal = Depends(principal),
                            conn: AsyncSession = Depends(db)):
     await _project(conn, who, pid, "ingest")
@@ -83,10 +93,28 @@ async def ingest_heartbeat(pid: str, body: HeartbeatIn,
     await runs_store.update_summary(conn, run_id, body.data)
     await runs_store.touch(conn, run_id)
     await sweeps_store.maybe_prune_run(conn, run_id)
+    action = await _run_action(conn, run_id)
     await conn.commit()
+    return {"ok": True, "action": action}
 
 
-@router.post("/projects/{pid}/ingest/session", status_code=204)
+@router.post("/projects/{pid}/ingest/logs")
+async def ingest_logs(pid: str, body: LogIngestIn, request: Request,
+                      who: rbac.Principal = Depends(principal),
+                      conn: AsyncSession = Depends(db)):
+    await _project(conn, who, pid, "ingest")
+    run_id = await runs_store.upsert(conn, pid, body.run,
+                                     name=body.run.upper())
+    payload = [item.model_dump() for item in body.lines]
+    count = await asyncio.to_thread(
+        logs_store.append, request.app.state.db_path, run_id, payload)
+    await runs_store.touch(conn, run_id)
+    action = await _run_action(conn, run_id)
+    await conn.commit()
+    return {"ingested": count, "action": action}
+
+
+@router.post("/projects/{pid}/ingest/session")
 async def ingest_session(pid: str, body: SessionBeatIn, request: Request,
                          conn: AsyncSession = Depends(db)):
     """Progress from a session that is still running.
@@ -151,7 +179,9 @@ async def ingest_session(pid: str, body: SessionBeatIn, request: Request,
         patch["best_q"] = body.q_mean
     await runs_store.update_summary(conn, run_id, patch)
     await runs_store.touch(conn, run_id)
+    action = await _run_action(conn, run_id)
     await conn.commit()
+    return {"ok": True, "action": action}
 
 
 @router.post("/projects/{pid}/ingest/media", status_code=201)
@@ -440,6 +470,65 @@ async def run_health(run_id: str, open_only: bool = False,
     """
     await _run(conn, who, run_id)
     return {"events": await health_store.for_run(conn, run_id, open_only)}
+
+
+@router.post("/runs/{run_id}/stop")
+async def stop_run(run_id: str, who: rbac.Principal = Depends(principal),
+                   conn: AsyncSession = Depends(db)):
+    run = await _run(conn, who, run_id)
+    if not await rbac.allows(conn, who, run["project_id"], "write"):
+        raise HTTPException(404, "run not found")
+    await runs_store.update_summary(conn, run_id, {"stop_requested": True})
+    await runs_store.touch(conn, run_id)
+    await conn.commit()
+    return {"ok": True, "action": "stop"}
+
+
+@router.get("/runs/{run_id}/logs")
+async def run_logs(run_id: str, request: Request, after_seq: int = 0,
+                   limit: int = 500, stream: str = "", q: str = "",
+                   who: rbac.Principal = Depends(principal),
+                   conn: AsyncSession = Depends(db)):
+    await _run(conn, who, run_id)
+    return await asyncio.to_thread(
+        logs_store.read, request.app.state.db_path, run_id,
+        after_seq=after_seq, limit=limit, stream=stream, query=q)
+
+
+@router.get("/runs/{run_id}/logs/stream")
+async def stream_run_logs(run_id: str, request: Request, after_seq: int = 0,
+                          stream: str = "", q: str = "",
+                          who: rbac.Principal = Depends(principal),
+                          conn: AsyncSession = Depends(db)):
+    await _run(conn, who, run_id)
+    db_path = request.app.state.db_path
+
+    async def events():
+        cursor = int(after_seq)
+        idle_ticks = 0
+        while True:
+            if await request.is_disconnected():
+                break
+            chunk = await asyncio.to_thread(
+                logs_store.read, db_path, run_id,
+                after_seq=cursor, limit=500, stream=stream, query=q)
+            lines = chunk.get("lines") or []
+            if lines:
+                cursor = int(chunk.get("next_seq") or cursor)
+                idle_ticks = 0
+                payload = json.dumps({"lines": lines, "next_seq": cursor},
+                                     ensure_ascii=False)
+                yield f"data: {payload}\n\n"
+            else:
+                idle_ticks += 1
+                if idle_ticks % 20 == 0:
+                    yield ": keepalive\n\n"
+            await asyncio.sleep(0.5)
+
+    return StreamingResponse(events(), media_type="text/event-stream", headers={
+        "Cache-Control": "no-cache",
+        "X-Accel-Buffering": "no",
+    })
 
 
 @router.get("/projects/{pid}/logs")

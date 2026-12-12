@@ -7,11 +7,11 @@ from fastapi import APIRouter, Depends, HTTPException, Request
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 from ...auth import rbac
-from ...exec import placement, policy as exec_policy
-from ...store import jobs as jobs_store
+from ...exec import placement, policy as exec_policy, refill as exec_refill
+from ...store import jobs as jobs_store, projects as projects_store, runs as runs_store
 from ...store.db import rows as as_rows, select_rows
 from ...store.models import Run, RunSession
-from .schemas import ActionIn, JobIn, PlacementIn, PolicyIn
+from .schemas import ActionIn, JobIn, PlacementIn, PolicyIn, RefillPatchIn
 from .access import _project, db, principal
 from .jobs import start_job
 
@@ -152,5 +152,76 @@ async def job_action(job_id: str, body: ActionIn, request: Request,
         # Record why its session may outlive the job instead of refusing.
         note = f"platform session not stopped: {exc}"
     await jobs_store.cancel(conn, job_id, note)
+    current = str((row.get("spec") or {}).get("current") or "").strip()
+    if current:
+        run = await runs_store.by_key(conn, row["project_id"], current)
+        if run:
+            await runs_store.update_summary(conn, run["id"], {"stop_requested": True})
     await conn.commit()
     return {"ok": True, "note": note}
+
+
+@router.get("/projects/{pid}/refill")
+async def get_refill(pid: str, who: rbac.Principal = Depends(principal),
+                     conn: AsyncSession = Depends(db)):
+    project = await _project(conn, who, pid)
+    cfg = project["config"]
+    refill = dict(cfg.get("refill") or {})
+    active = await jobs_store.active(conn, pid)
+    last = await jobs_store.latest(conn, pid)
+    max_steps = int(refill.get("max_steps") or refill.get("max_episodes")
+                    or exec_refill.DEFAULT_MAX_STEPS)
+    targets = exec_refill.tags(refill.get("targets") or refill.get("queue"))
+    blacklist = set(exec_refill.tags(((last or {}).get("spec") or {}).get("blacklist")))
+    current = str(((active or {}).get("spec") or {}).get("current") or "").lower()
+    items = []
+    for tag in targets:
+        run = await runs_store.by_key(conn, pid, tag)
+        summary = (run or {}).get("summary") or {}
+        steps = summary.get("steps")
+        if steps is None:
+            steps = summary.get("episodes")
+        try:
+            steps_int = int(steps or 0)
+        except (TypeError, ValueError):
+            steps_int = 0
+        items.append({
+            "key": tag,
+            "steps": steps_int,
+            "max_steps": max_steps,
+            "state": (run or {}).get("state") or "queued",
+            "complete": exec_refill.is_complete(run, max_steps),
+            "blacklisted": tag in blacklist,
+            "current": tag == current,
+        })
+    return {
+        "enabled": bool(refill.get("enabled")),
+        "max_steps": max_steps,
+        "max_hours": float(refill.get("max_hours")
+                           or (cfg.get("exec") or {}).get("max_hours")
+                           or exec_refill.DEFAULT_MAX_HOURS),
+        "targets": targets,
+        "active_job": active,
+        "items": items,
+    }
+
+
+@router.patch("/projects/{pid}/refill")
+async def patch_refill(pid: str, body: RefillPatchIn,
+                       who: rbac.Principal = Depends(principal),
+                       conn: AsyncSession = Depends(db)):
+    project = await _project(conn, who, pid, "exec")
+    cfg = dict(project["config"])
+    refill = dict(cfg.get("refill") or {})
+    if body.enabled is not None:
+        refill["enabled"] = bool(body.enabled)
+    if body.targets is not None:
+        refill["targets"] = exec_refill.tags(body.targets)
+    if body.max_steps is not None:
+        refill["max_steps"] = max(1, int(body.max_steps))
+    if body.max_hours is not None:
+        refill["max_hours"] = max(0.5, float(body.max_hours))
+    cfg["refill"] = refill
+    await projects_store.update(conn, pid, config=cfg)
+    await conn.commit()
+    return await get_refill(pid, who, conn)

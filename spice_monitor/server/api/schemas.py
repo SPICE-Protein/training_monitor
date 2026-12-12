@@ -232,6 +232,26 @@ class IngestIn(BaseModel):
     points: list[Point]
 
 
+class LogLineIn(BaseModel):
+    seq: int = 0
+    ts: float | None = None
+    stream: str = "stdout"
+    level: str = "INFO"
+    msg: str = ""
+
+
+class LogIngestIn(BaseModel):
+    run: str
+    lines: list[LogLineIn] = Field(default_factory=list)
+
+
+class RefillPatchIn(BaseModel):
+    enabled: bool | None = None
+    targets: list[str] | None = None
+    max_steps: int | None = None
+    max_hours: float | None = None
+
+
 class ShareIn(BaseModel):
     email: str
 

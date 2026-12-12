@@ -109,10 +109,16 @@ def analyze(run: dict, health: dict, values: list[float | None],
     beat = run.get("heartbeat_at") or run.get("updated_at")
     if beat:
         silent = max(0.0, now - float(beat)) / 60.0
-        if silent >= options["stale_minutes"]:
+        phase = str((run.get("summary") or {}).get("phase") or "").lower()
+        stale_limit = options["stale_minutes"]
+        if phase in ("compiling", "warming_up"):
+            stale_limit = max(
+                stale_limit,
+                float(health.get("compile_stale_minutes") or 60.0))
+        if silent >= stale_limit:
             found["stalled"] = (
                 f"no heartbeat for {silent:.0f} min "
-                f"(limit {options['stale_minutes']:.0f})")
+                f"(limit {stale_limit:.0f})")
 
     key = loss_key(keys, str(health.get("metric") or ""))
     if not key or not values:

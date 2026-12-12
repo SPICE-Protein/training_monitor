@@ -286,11 +286,17 @@ class JobRunner:
         self.log(f"{target} session {attempt} outlived its runner; "
                  f"adopting {external or 'it'}")
         status = "unknown"
-        for _ in range(3):
-            status = await asyncio.to_thread(self.adapter.status, external)
+        delays = (5, 10, 15, 20, 30, 30)
+        for attempt_idx, delay in enumerate(delays):
+            try:
+                status = await asyncio.to_thread(self.adapter.status, external)
+            except AdapterError as exc:
+                self.log(f"{target}: status probe {attempt_idx + 1} failed: {exc}")
+                status = "unknown"
             if status != "unknown":
                 break
-            await asyncio.sleep(self.poll_s or 5)
+            if attempt_idx < len(delays) - 1:
+                await asyncio.sleep(min(delay, self.poll_s or delay))
         if status == "unknown":
             raise RuntimeError(
                 f"{target}: cannot read adopted session "

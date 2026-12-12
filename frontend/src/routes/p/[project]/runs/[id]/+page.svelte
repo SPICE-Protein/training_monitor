@@ -1,4 +1,4 @@
-﻿<script lang="ts">
+<script lang="ts">
 	import { page } from '$app/state';
 	import Chart from '#lib/components/Chart.svelte';
 	import Badge from '#lib/components/ui/badge.svelte';
@@ -35,6 +35,14 @@
 	});
 	let tableKinds = $state<string[]>([]);
 	let logs = $state('');
+	let logLines = $state<{ seq: number; ts: number; stream: string; level: string; msg: string }[]>([]);
+	let logStreamFilter = $state<'all' | 'stdout' | 'stderr' | 'log'>('all');
+	let logSearch = $state('');
+	let logAutoScroll = $state(true);
+	let logLive = $state(true);
+	let logContainer = $state<HTMLPreElement | null>(null);
+	let stopBusy = $state(false);
+	let stopRequested = $state(false);
 	let artifacts = $state<{ inputs: Artifact[]; outputs: Artifact[] }>({ inputs: [], outputs: [] });
 	let tab = $state('series');
 	let error = $state('');
@@ -124,6 +132,7 @@
 		add('Host', provenance.host);
 		add('Python', provenance.python);
 		add('Torch', provenance.torch);
+		add('JAX', provenance.jax ?? provenance.jax_version);
 		add('CUDA', provenance.cuda);
 		add('Platform', provenance.platform);
 		add('Working directory', provenance.cwd);
@@ -202,11 +211,12 @@
 					selected = keys.filter((k) => wanted.includes(k));
 				}
 				if (!selected.length) selected = keys.slice(0, 3);
-				const [, tableList, notes, mediaOut, logOut, artifactOut, healthOut] = await Promise.all([
+				const [, tableList, notes, mediaOut, structuredLogsOut, logOut, artifactOut, healthOut] = await Promise.all([
 					loadSeries(),
 					api.get<{ tables: { kind: string }[] }>(`/api/v1/runs/${id}/tables`),
 					api.get<{ annotations: any[] }>(`/api/v1/runs/${id}/annotations`),
 					api.get<{ media: Media[] }>(`/api/v1/runs/${id}/media?limit=100`),
+					api.get<{ lines: typeof logLines; next_seq: number }>(`/api/v1/runs/${id}/logs?limit=500`).catch(() => ({ lines: [], next_seq: 0 })),
 					api.get<{ text: string }>(`/api/v1/projects/${out.run.project_id}/logs?name=train&tag=${encodeURIComponent(out.run.key)}&lines=300`).catch(() => ({ text: '' })),
 					api.get<{ inputs: Artifact[]; outputs: Artifact[] }>(`/api/v1/runs/${id}/artifacts`).catch(() => ({ inputs: [], outputs: [] })),
 					api.get<{ events: typeof health }>(`/api/v1/runs/${id}/health?open_only=true`).catch(() => ({ events: [] }))
@@ -218,7 +228,9 @@
 				tables = Object.fromEntries(loaded);
 				annotations = notes.annotations;
 				mediaItems = mediaOut.media;
+				logLines = structuredLogsOut.lines ?? [];
 				logs = logOut.text;
+				stopRequested = Boolean((summary as Record<string, unknown>).stop_requested);
 				artifacts = { inputs: artifactOut.inputs, outputs: artifactOut.outputs };
 				health = healthOut.events;
 			} catch (err) {
@@ -227,6 +239,67 @@
 				loading = false;
 			}
 		})();
+	});
+
+	async function requestStop() {
+		if (!run) return;
+		stopBusy = true;
+		try {
+			await api.post(`/api/v1/runs/${run.id}/stop`, {});
+			stopRequested = true;
+		} catch (err) {
+			error = apiErrorMessage(err);
+		} finally {
+			stopBusy = false;
+		}
+	}
+
+	const filteredLogLines = $derived.by(() => {
+		const q = logSearch.trim().toLowerCase();
+		return logLines.filter((line) => {
+			if (logStreamFilter !== 'all' && line.stream !== logStreamFilter) return false;
+			if (q && !line.msg.toLowerCase().includes(q)) return false;
+			return true;
+		});
+	});
+
+	function downloadLogs() {
+		const text = logLines.length
+			? logLines.map((l) => `[${new Date(l.ts * 1000).toISOString()}] [${l.stream}] ${l.msg}`).join('\n')
+			: logs;
+		const blob = new Blob([text], { type: 'text/plain;charset=utf-8' });
+		const url = URL.createObjectURL(blob);
+		const a = document.createElement('a');
+		a.href = url;
+		a.download = `${run?.key ?? 'run'}.log`;
+		a.click();
+		URL.revokeObjectURL(url);
+	}
+
+	$effect(() => {
+		if (!run || !logLive) return;
+		const lastSeq = logLines.length ? logLines[logLines.length - 1].seq : 0;
+		const source = new EventSource(`/api/v1/runs/${run.id}/logs/stream?after_seq=${lastSeq}`);
+		source.onmessage = (evt) => {
+			try {
+				const data = JSON.parse(evt.data);
+				if (Array.isArray(data.lines) && data.lines.length) {
+					const seen = new Set(logLines.map((l) => l.seq));
+					const fresh = data.lines.filter((l: any) => !seen.has(l.seq));
+					if (fresh.length) {
+						logLines = [...logLines, ...fresh].slice(-2000);
+						if (logAutoScroll && logContainer) {
+							queueMicrotask(() => {
+								if (logContainer) logContainer.scrollTop = logContainer.scrollHeight;
+							});
+						}
+					}
+				}
+			} catch {
+				// ignore malformed keepalives
+			}
+		};
+		return () => source.close();
 	});
 </script>
 
@@ -249,6 +322,8 @@
 				<div class="flex items-center gap-2">
 					<h1 class="font-mono text-xl font-semibold">{run.key}</h1>
 					<Badge tone={run.state === 'done' ? 'success' : run.state === 'failed' ? 'danger' : 'warning'}>{run.state}</Badge>
+					{#if summary.phase}<Badge tone="primary">{summary.phase}</Badge>{/if}
+					{#if stopRequested || summary.stop_requested}<Badge tone="danger">stop requested</Badge>{/if}
 					{#if run.adapter}<Badge>{run.adapter}</Badge>{/if}
 				</div>
 				<p class="mt-1 text-xs text-muted-foreground">
@@ -256,6 +331,11 @@
 				</p>
 			</div>
 			<div class="flex flex-wrap items-start gap-2">
+				{#if run.state === 'running' && !stopRequested && !summary.stop_requested}
+					<Button variant="outline" size="sm" disabled={stopBusy} onclick={requestStop}>
+						{stopBusy ? 'Stopping…' : 'Request Stop'}
+					</Button>
+				{/if}
 				{#if canShare}
 					<Button variant="outline" size="sm" onclick={() => (shareOpen = true)}>
 						<Share2 size={13} /> Share
@@ -394,7 +474,34 @@
 			</Card>
 		{:else if tab === 'log'}
 			<Card class="mt-4" padded={false}>
-				<pre class="max-h-[560px] overflow-auto whitespace-pre-wrap p-4 font-mono text-[11px] leading-relaxed text-muted-foreground">{logs || 'No log file for this run yet.'}</pre>
+				<div class="flex flex-wrap items-center justify-between gap-2 border-b border-border/60 px-3 py-2 text-xs">
+					<div class="flex flex-wrap items-center gap-1.5">
+						<Input bind:value={logSearch} placeholder="Filter logs…" class="h-7 w-44 text-[11px]" />
+						{#each ['all', 'stdout', 'stderr', 'log'] as kind (kind)}
+							<button
+								type="button"
+								onclick={() => (logStreamFilter = kind as typeof logStreamFilter)}
+								class="rounded px-2 py-0.5 font-mono text-[11px] {logStreamFilter === kind ? 'bg-brand/15 text-brand' : 'text-muted-foreground hover:text-foreground'}"
+							>
+								{kind}
+							</button>
+						{/each}
+					</div>
+					<div class="flex items-center gap-2">
+						<label class="flex cursor-pointer items-center gap-1 text-[11px] text-muted-foreground">
+							<input type="checkbox" class="accent-brand" bind:checked={logLive} /> Live
+						</label>
+						<label class="flex cursor-pointer items-center gap-1 text-[11px] text-muted-foreground">
+							<input type="checkbox" class="accent-brand" bind:checked={logAutoScroll} /> Auto-scroll
+						</label>
+						<Button variant="outline" size="sm" onclick={downloadLogs}>Download</Button>
+					</div>
+				</div>
+				{#if logLines.length}
+					<pre bind:this={logContainer} class="max-h-[560px] overflow-auto bg-background/60 p-3 font-mono text-[11px] leading-relaxed">{#each filteredLogLines as line (line.seq)}<div class="flex gap-2 {line.stream === 'stderr' || line.level === 'ERROR' ? 'text-destructive' : line.level === 'WARN' || line.level === 'WARNING' ? 'text-amber-500' : 'text-foreground/90'}"><span class="shrink-0 select-none text-muted-foreground/60">{new Date(line.ts * 1000).toLocaleTimeString()}</span><span class="shrink-0 select-none text-muted-foreground/70">[{line.stream}]</span><span class="whitespace-pre-wrap break-all">{line.msg}</span></div>{/each}</pre>
+				{:else}
+					<pre class="max-h-[560px] overflow-auto whitespace-pre-wrap p-4 font-mono text-[11px] leading-relaxed text-muted-foreground">{logs || 'No live console output or log file for this run yet.'}</pre>
+				{/if}
 			</Card>
 		{:else}
 			<Card class="mt-4" padded={false}>
