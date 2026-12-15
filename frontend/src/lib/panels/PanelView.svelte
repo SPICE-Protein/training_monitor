@@ -1,16 +1,22 @@
-﻿<script lang="ts">
+<script lang="ts">
 	import Chart from '#lib/components/Chart.svelte';
 	import MediaThumb from '#lib/panels/MediaThumb.svelte';
 	import MeshViewer from '#lib/panels/MeshViewer.svelte';
 	import MolViewer from '#lib/panels/MolViewer.svelte';
 	import Badge from '#lib/components/ui/badge.svelte';
+	import Dialog from '#lib/components/ui/dialog.svelte';
 	import { mediaKind, meshFormat, moleculeFormat } from '#lib/media';
 	import {
 		barOption, expressionSeries, heatmapOption, histogramOption, lineOption,
 		overlayOption, parallelOption, scatter3DOption, scatterOption, type Series
 	} from '#lib/charts';
+	import {
+		applyEmaToSeries, downloadText, emaSeries, matchMetricRegex, seriesToCsv
+	} from '#lib/analysis';
+	import { toast } from '#lib/toast.svelte';
 	import type { Media, Panel, Run } from '#lib/types';
 	import { ago, fmt, humanize } from '#lib/format';
+	import { Download, GripVertical, Maximize2 } from 'lucide-svelte';
 
 	let {
 		panel,
@@ -24,7 +30,15 @@
 		alerts = [],
 		multi = [],
 		projects = 1,
-		mediaBase = '/api/v1/media'
+		mediaBase = '/api/v1/media',
+		reorderable = false,
+		dragging = false,
+		dropTarget = false,
+		onPanelDragStart,
+		onPanelDragEnd,
+		onPanelDragOver,
+		onPanelDrop,
+		onWidthChange
 	}: {
 		panel: Panel;
 		series?: Series;
@@ -38,11 +52,70 @@
 		multi?: { name: string; color?: string | null; series: Series }[];
 		projects?: number;
 		mediaBase?: string;
+		reorderable?: boolean;
+		dragging?: boolean;
+		dropTarget?: boolean;
+		onPanelDragStart?: (e: DragEvent) => void;
+		onPanelDragEnd?: () => void;
+		onPanelDragOver?: (e: DragEvent) => void;
+		onPanelDrop?: (e: DragEvent) => void;
+		onWidthChange?: (w: number) => void;
 	} = $props();
+
+	let gripActive = $state(false);
+	let localSmooth = $state<boolean | null>(null);
+	let localLog = $state<boolean | null>(null);
+	let expanded = $state(false);
+	let logFilter = $state<'all' | 'warn' | 'error'>('all');
+	let logQuery = $state('');
+	let logAutoScroll = $state(true);
+	let logPreEl = $state<HTMLPreElement | null>(null);
+
+	const effectiveSmooth = $derived(localSmooth ?? !!panel.config?.smooth);
+	const effectiveLog = $derived(localLog ?? !!panel.config?.log);
+	const isSmoothLogPanel = $derived(panel.panel === 'line' || panel.panel === 'overlay');
+	const isChartPanel = $derived(
+		['line', 'overlay', 'scatter', 'bar', 'histogram', 'parallel', 'heatmap', 'cloud3d'].includes(panel.panel)
+	);
+	const isExportable = $derived(panel.panel === 'line' || panel.panel === 'overlay' || panel.panel === 'log_tail');
+
+	function cycleWidth() {
+		if (!onWidthChange) return;
+		const cur = Math.min(12, panel.w ?? 12);
+		const next = cur >= 12 ? 6 : cur >= 6 ? 4 : 12;
+		onWidthChange(next);
+	}
+
+	function exportPanelData() {
+		if (panel.panel === 'log_tail') {
+			const name = `${run?.key ?? 'run'}.log`;
+			downloadText(name, logs || '', 'text/plain;charset=utf-8');
+			toast.success(`Exported ${name}`);
+			return;
+		}
+		if (panel.panel === 'line') {
+			const name = `${run?.key ?? 'run'}-metrics.csv`;
+			downloadText(name, seriesToCsv(lineData.keys, lineData.series));
+			toast.success(`Exported ${name}`);
+			return;
+		}
+		if (panel.panel === 'overlay') {
+			const merged: Series = {};
+			const keys: string[] = [];
+			for (const entry of overlayEntries) {
+				merged[entry.name] = entry.data;
+				keys.push(entry.name);
+			}
+			const name = 'overlay-metrics.csv';
+			downloadText(name, seriesToCsv(keys, merged));
+			toast.success(`Exported ${name}`);
+		}
+	}
 
 	const title = $derived(
 		{
 			stat: 'Summary numbers',
+			progress: 'Progress',
 			line: 'Metrics',
 			overlay: 'Runs overlay',
 			scatter: 'Metric against metric',
@@ -285,6 +358,15 @@
 		}
 		return { axes, rows, labels };
 	}
+
+	const progressBars = $derived.by(() => {
+		const s = run ? summaryOf(run) : summary;
+		const raw = s?.progress;
+		if (!raw || typeof raw !== 'object') return [];
+		return Object.values(raw as Record<string, any>)
+			.filter((item) => item && typeof item === 'object')
+			.sort((a, b) => Number(b.updated_at ?? 0) - Number(a.updated_at ?? 0));
+	});
 </script>
 
 <section
@@ -311,6 +393,44 @@
 					</div>
 				{/each}
 			</div>
+		{:else if panel.panel === 'progress'}
+			{#if progressBars.length}
+				<div class="space-y-2.5 overflow-auto" style="max-height: {chartHeight}px">
+					{#each progressBars as bar (bar.name)}
+						{@const hasTotal = typeof bar.total === 'number' && bar.total > 0}
+						{@const pct = hasTotal ? Math.max(0, Math.min(100, (Number(bar.current ?? 0) / Number(bar.total)) * 100)) : null}
+						<div class="rounded-md border border-border/60 bg-muted/25 px-3 py-2">
+							<div class="flex flex-wrap items-center justify-between gap-2 text-xs">
+								<div class="flex min-w-0 items-center gap-2">
+									<span class="truncate font-medium">{bar.label || humanize(String(bar.name ?? 'progress'))}</span>
+									<Badge tone={stateTone(String(bar.status ?? 'running'))}>{bar.status || 'running'}</Badge>
+								</div>
+								<div class="flex items-center gap-2 font-mono text-[11px] text-muted-foreground">
+									<span>
+										{fmt(bar.current)}{hasTotal ? ` / ${fmt(bar.total)}` : ''}{bar.unit ? ` ${bar.unit}` : ''}{pct !== null ? ` (${pct.toFixed(0)}%)` : ''}
+									</span>
+									{#if bar.updated_at}<span>· {ago(Number(bar.updated_at))}</span>{/if}
+								</div>
+							</div>
+							{#if pct !== null}
+								<div class="mt-1.5 h-2 w-full overflow-hidden rounded-full bg-muted">
+									<div
+										class="h-full rounded-full bg-brand transition-all duration-300"
+										style="width: {pct}%"
+									></div>
+								</div>
+							{/if}
+							{#if bar.detail}
+								<p class="mt-1 truncate font-mono text-[10.5px] text-muted-foreground">{bar.detail}</p>
+							{/if}
+						</div>
+					{/each}
+				</div>
+			{:else}
+				<p class="grid h-full place-items-center px-3 text-center text-xs text-muted-foreground">
+					No progress bars reported yet. Send one with <code class="font-mono text-[10.5px]">run.progress(...)</code>.
+				</p>
+			{/if}
 		{:else if panel.panel === 'line'}
 			{#if expressionError}
 				<p class="grid h-full place-items-center px-3 text-center text-xs text-destructive">

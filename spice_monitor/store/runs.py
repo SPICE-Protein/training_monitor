@@ -93,7 +93,16 @@ async def update_summary(conn, run_id: str, patch: dict) -> None:
         summary = json.loads(current or "{}")
     except ValueError:
         summary = {}
-    summary.update(patch)
+    merged_patch = dict(patch)
+    if isinstance(merged_patch.get("progress"), dict):
+        bars = dict(summary.get("progress") or {})
+        for key, item in merged_patch["progress"].items():
+            if item is None:
+                bars.pop(key, None)
+            else:
+                bars[key] = item
+        merged_patch["progress"] = bars
+    summary.update(merged_patch)
     await conn.execute(update(Run).where(Run.id == run_id).values(
         summary=json.dumps(summary), updated_at=time.time()))
 

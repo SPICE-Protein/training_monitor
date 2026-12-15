@@ -200,6 +200,18 @@ class HeartbeatIn(BaseModel):
     state: str | None = None
 
 
+class ProgressIn(BaseModel):
+    run: str
+    name: str
+    current: float = 0.0
+    total: float | None = None
+    label: str = ""
+    unit: str = ""
+    status: str = "running"
+    detail: str = ""
+    ts: float | None = None
+
+
 class SessionBeatIn(BaseModel):
     """Progress a running session posts before its output can be collected.
 

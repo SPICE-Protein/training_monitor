@@ -14,9 +14,9 @@ from ...sources import source_for
 from .. import table_views
 from ..uploads import body_to_blob
 from ...store import audit as audit_store, blobs, health as health_store, logs as logs_store, media, metrics, runs as runs_store, sweeps as sweeps_store, users as users_store
-from ...store.db import row as as_row, rows as as_rows, select_rows
+from ...store.db import row as as_row, rows as as_rows, select_rows, session_factory
 from ...store.models import Annotation, Run, RunTable
-from .schemas import HeartbeatIn, IngestIn, LogIngestIn, MetricsIn, RunIn, SessionBeatIn, ShareIn
+from .schemas import HeartbeatIn, IngestIn, LogIngestIn, MetricsIn, ProgressIn, RunIn, SessionBeatIn, ShareIn
 from .access import _project, _run, _token_principal, db, principal
 
 MEDIA_MAX_BYTES = 25 * 1024 * 1024
@@ -96,6 +96,65 @@ async def ingest_heartbeat(pid: str, body: HeartbeatIn, request: Request,
     action = await _run_action(conn, run_id)
     await conn.commit()
     return {"ok": True, "action": action}
+
+
+@router.post("/projects/{pid}/ingest/progress")
+async def ingest_progress(pid: str, body: ProgressIn,
+                          who: rbac.Principal = Depends(principal),
+                          conn: AsyncSession = Depends(db)):
+    await _project(conn, who, pid, "ingest")
+    name = body.name.strip()
+    if not name:
+        raise HTTPException(422, "progress name is required")
+    run_id = await runs_store.upsert(conn, pid, body.run,
+                                     name=body.run.upper())
+    item = {
+        "name": name,
+        "label": body.label.strip() or name,
+        "current": float(body.current),
+        "total": float(body.total) if body.total is not None else None,
+        "unit": body.unit.strip(),
+        "status": body.status.strip() or "running",
+        "detail": body.detail.strip(),
+        "updated_at": float(body.ts or time.time()),
+    }
+    await runs_store.update_summary(conn, run_id, {"progress": {name: item}})
+    await runs_store.touch(conn, run_id)
+    action = await _run_action(conn, run_id)
+    await conn.commit()
+    return {"ok": True, "action": action, "progress": item}
+
+
+@router.get("/runs/{run_id}/progress")
+async def get_run_progress(run_id: str, who: rbac.Principal = Depends(principal),
+                           conn: AsyncSession = Depends(db)):
+    run = await _run(conn, who, run_id)
+    summary = run.get("summary") or {}
+    return {
+        "run_id": run_id,
+        "key": run["key"],
+        "state": run["state"],
+        "phase": summary.get("phase") or "",
+        "progress": summary.get("progress") or {},
+    }
+
+
+@router.get("/projects/{pid}/runs/{run_key}/progress")
+async def get_project_run_progress(pid: str, run_key: str,
+                                   who: rbac.Principal = Depends(principal),
+                                   conn: AsyncSession = Depends(db)):
+    await _project(conn, who, pid)
+    run = await runs_store.by_key(conn, pid, run_key)
+    if run is None:
+        raise HTTPException(404, "run not found")
+    summary = run.get("summary") or {}
+    return {
+        "run_id": run["id"],
+        "key": run["key"],
+        "state": run["state"],
+        "phase": summary.get("phase") or "",
+        "progress": summary.get("progress") or {},
+    }
 
 
 @router.post("/projects/{pid}/ingest/logs")
@@ -524,6 +583,40 @@ async def stream_run_logs(run_id: str, request: Request, after_seq: int = 0,
                 if idle_ticks % 20 == 0:
                     yield ": keepalive\n\n"
             await asyncio.sleep(0.5)
+
+    return StreamingResponse(events(), media_type="text/event-stream", headers={
+        "Cache-Control": "no-cache",
+        "X-Accel-Buffering": "no",
+    })
+
+
+@router.get("/projects/{pid}/stream")
+async def stream_project_runs(pid: str, request: Request,
+                              who: rbac.Principal = Depends(principal),
+                              conn: AsyncSession = Depends(db)):
+    await _project(conn, who, pid)
+    db_path = request.app.state.db_path
+    factory = session_factory(db_path)
+
+    async def events():
+        last_sig = None
+        idle_ticks = 0
+        while True:
+            if await request.is_disconnected():
+                break
+            async with factory() as s:
+                rows = await runs_store.list_runs(s, pid, limit=100)
+            sig = tuple((r["id"], r["state"], r["updated_at"]) for r in rows)
+            if last_sig is not None and sig != last_sig:
+                idle_ticks = 0
+                payload = json.dumps({"runs": rows}, ensure_ascii=False)
+                yield f"data: {payload}\n\n"
+            else:
+                idle_ticks += 1
+                if idle_ticks % 10 == 0:
+                    yield ": keepalive\n\n"
+            last_sig = sig
+            await asyncio.sleep(2.0)
 
     return StreamingResponse(events(), media_type="text/event-stream", headers={
         "Cache-Control": "no-cache",

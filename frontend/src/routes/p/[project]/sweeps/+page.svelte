@@ -1,6 +1,8 @@
 <script lang="ts">
 	import { page } from '$app/state';
 	import { api, apiErrorMessage } from '#lib/api';
+	import { computeParamImportance } from '#lib/analysis';
+	import Chart from '#lib/components/Chart.svelte';
 	import Badge from '#lib/components/ui/badge.svelte';
 	import Button from '#lib/components/ui/button.svelte';
 	import Card from '#lib/components/ui/card.svelte';
@@ -8,13 +10,15 @@
 	import Input from '#lib/components/ui/input.svelte';
 	import Label from '#lib/components/ui/label.svelte';
 	import Select from '#lib/components/ui/select.svelte';
-	import type { Project, Sweep, SweepTrial } from '#lib/types';
+	import type { Project, Run, Sweep, SweepTrial } from '#lib/types';
 	import { ago } from '#lib/format';
 	import { Plus, RefreshCw, SlidersHorizontal, Trash2, Zap } from 'lucide-svelte';
 
 	let project = $state<Project | null>(null);
 	let sweeps = $state<Sweep[]>([]);
+	let runs = $state<Run[]>([]);
 	let selected = $state<Sweep | null>(null);
+	let importanceMetric = $state('');
 	let error = $state('');
 	let open = $state(false);
 	let busy = $state(false);
@@ -53,7 +57,12 @@
 			const { projects } = await api.get<{ projects: Project[] }>('/api/v1/projects');
 			project = projects.find((p) => p.slug === page.params.project || p.id === page.params.project) ?? null;
 			if (!project) return;
-			sweeps = (await api.get<{ sweeps: Sweep[] }>(`/api/v1/projects/${project.id}/sweeps`)).sweeps;
+			const [sweepsOut, runsOut] = await Promise.all([
+				api.get<{ sweeps: Sweep[] }>(`/api/v1/projects/${project.id}/sweeps`),
+				api.get<{ runs: Run[] }>(`/api/v1/projects/${project.id}/runs`).catch(() => ({ runs: [] as Run[] }))
+			]);
+			sweeps = sweepsOut.sweeps;
+			runs = runsOut.runs;
 			if (selected) await pick(selected.id);
 		} catch (err) {
 			error = apiErrorMessage(err);
@@ -63,6 +72,74 @@
 	async function pick(id: string) {
 		selected = await api.get<Sweep>(`/api/v1/sweeps/${id}`);
 	}
+
+	const runById = $derived(new Map(runs.map((r) => [r.id, r])));
+	const summaryMetrics = $derived.by(() => {
+		const keys = new Set<string>();
+		for (const trial of selected?.trials ?? []) {
+			if (!trial.run_id) continue;
+			const r = runById.get(trial.run_id);
+			const sum = r?.summary && typeof r.summary === 'object' ? (r.summary as Record<string, any>) : {};
+			for (const [k, v] of Object.entries(sum)) {
+				if (typeof v === 'number' && Number.isFinite(v)) keys.add(k);
+			}
+		}
+		return [...keys].sort();
+	});
+	const activeObjectiveMetric = $derived(
+		importanceMetric || selected?.spec?.objective?.metric || summaryMetrics[0] || ''
+	);
+	const paramImportance = $derived.by(() => {
+		if (!selected || !activeObjectiveMetric) return [];
+		const rows = (selected.trials ?? []).map((t) => {
+			const r = t.run_id ? runById.get(t.run_id) : null;
+			const sum = r?.summary && typeof r.summary === 'object' ? (r.summary as Record<string, any>) : {};
+			const val = sum[activeObjectiveMetric];
+			return {
+				params: t.params ?? {},
+				target: typeof val === 'number' && Number.isFinite(val) ? val : null
+			};
+		});
+		return computeParamImportance(rows);
+	});
+	const importanceChartOption = $derived.by(() => {
+		if (!paramImportance.length) return {};
+		const reversed = [...paramImportance].reverse();
+		return {
+			animation: false,
+			grid: { left: 110, right: 24, top: 12, bottom: 24 },
+			tooltip: {
+				trigger: 'axis',
+				axisPointer: { type: 'shadow' },
+				valueFormatter: (v: any) => (typeof v === 'number' ? v.toFixed(3) : v)
+			},
+			xAxis: {
+				type: 'value',
+				min: -1,
+				max: 1,
+				axisLine: { lineStyle: { color: '#3a3c43' } },
+				splitLine: { lineStyle: { color: '#26272c' } },
+				axisLabel: { color: '#8b8d98', fontSize: 10 }
+			},
+			yAxis: {
+				type: 'category',
+				data: reversed.map((i) => i.param),
+				axisLine: { lineStyle: { color: '#3a3c43' } },
+				axisLabel: { color: '#c8cad0', fontSize: 11 }
+			},
+			series: [
+				{
+					name: 'Pearson r',
+					type: 'bar',
+					barMaxWidth: 18,
+					data: reversed.map((i) => ({
+						value: Number(i.correlation.toFixed(3)),
+						itemStyle: { color: i.correlation >= 0 ? '#34d399' : '#fb7185' }
+					}))
+				}
+			]
+		};
+	});
 
 	async function create() {
 		if (!project || !form.name.trim()) return;
@@ -309,6 +386,28 @@
 						</table>
 					</div>
 				</Card>
+
+				{#if summaryMetrics.length}
+					<Card title="Param Importance" description="Pearson correlation between numeric hyperparameters and target summary metric.">
+						<div class="mb-3 flex flex-wrap items-center justify-between gap-2">
+							<span class="text-xs text-muted-foreground">
+								Target metric: <code class="font-mono text-foreground">{activeObjectiveMetric}</code>
+							</span>
+							<Select bind:value={importanceMetric} class="h-8 w-44 text-xs">
+								{#each summaryMetrics as m (m)}
+									<option value={m}>{m}</option>
+								{/each}
+							</Select>
+						</div>
+						{#if paramImportance.length}
+							<Chart option={importanceChartOption} height={Math.max(180, paramImportance.length * 32 + 40)} />
+						{:else}
+							<p class="py-4 text-center text-xs text-muted-foreground">
+								Need at least 3 completed trials with varying numeric parameters and logged summary values.
+							</p>
+						{/if}
+					</Card>
+				{/if}
 			{:else}
 				<Card>
 					<p class="py-8 text-center text-xs text-muted-foreground">Pick a sweep to see its trials.</p>

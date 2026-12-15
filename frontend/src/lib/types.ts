@@ -42,6 +42,7 @@ export type ProjectConfig = {
 		max_hours?: number;
 		overrides?: Record<string, number>;
 	};
+	stalled_progress_alerts?: boolean;
 };
 
 export type Run = {

@@ -317,37 +317,45 @@
 	{#if loading}
 		<p class="mt-4 text-sm text-muted-foreground">Loading run…</p>
 	{:else if run}
-		<header class="mt-3 flex flex-wrap items-start justify-between gap-3">
-			<div>
-				<div class="flex items-center gap-2">
-					<h1 class="font-mono text-xl font-semibold">{run.key}</h1>
-					<Badge tone={run.state === 'done' ? 'success' : run.state === 'failed' ? 'danger' : 'warning'}>{run.state}</Badge>
-					{#if summary.phase}<Badge tone="primary">{summary.phase}</Badge>{/if}
-					{#if stopRequested || summary.stop_requested}<Badge tone="danger">stop requested</Badge>{/if}
-					{#if run.adapter}<Badge>{run.adapter}</Badge>{/if}
-				</div>
-				<p class="mt-1 text-xs text-muted-foreground">
-					Updated {ago(run.updated_at)} · {keys.length} metric keys recorded
-				</p>
-			</div>
-			<div class="flex flex-wrap items-start gap-2">
-				{#if run.state === 'running' && !stopRequested && !summary.stop_requested}
-					<Button variant="outline" size="sm" disabled={stopBusy} onclick={requestStop}>
-						{stopBusy ? 'Stopping…' : 'Request Stop'}
-					</Button>
-				{/if}
-				{#if canShare}
-					<Button variant="outline" size="sm" onclick={() => (shareOpen = true)}>
-						<Share2 size={13} /> Share
-					</Button>
-				{/if}
-				{#each statCards as stat (stat.label)}
-					<div class="rounded-md border border-border bg-card px-3 py-1.5">
-						<p class="text-[10px] uppercase tracking-wide text-muted-foreground">{stat.label}</p>
-						<p class="text-sm font-semibold tabular-nums">{stat.value}</p>
+		<header class="mt-3 space-y-3">
+			<div class="flex flex-wrap items-start justify-between gap-3">
+				<div class="min-w-0">
+					<div class="flex flex-wrap items-center gap-2">
+						<h1 class="font-mono text-xl font-semibold">{run.key}</h1>
+						<Badge tone={run.state === 'done' ? 'success' : run.state === 'failed' ? 'danger' : 'warning'}>{run.state}</Badge>
+						{#if summary.phase}<Badge tone="primary">{summary.phase}</Badge>{/if}
+						{#if stopRequested || summary.stop_requested}<Badge tone="danger">stop requested</Badge>{/if}
+						{#if run.adapter}<Badge>{run.adapter}</Badge>{/if}
 					</div>
-				{/each}
+					<p class="mt-1 text-xs text-muted-foreground">
+						Updated {ago(run.updated_at)} · {keys.length} metric keys recorded
+					</p>
+				</div>
+				{#if (run.state === 'running' && !stopRequested && !summary.stop_requested) || canShare}
+					<div class="flex flex-wrap items-center gap-2">
+						{#if run.state === 'running' && !stopRequested && !summary.stop_requested}
+							<Button variant="outline" size="sm" disabled={stopBusy} onclick={requestStop}>
+								{stopBusy ? 'Stopping…' : 'Request Stop'}
+							</Button>
+						{/if}
+						{#if canShare}
+							<Button variant="outline" size="sm" onclick={() => (shareOpen = true)}>
+								<Share2 size={13} /> Share
+							</Button>
+						{/if}
+					</div>
+				{/if}
 			</div>
+			{#if statCards.length}
+				<div class="grid grid-cols-2 gap-2 sm:flex sm:flex-wrap">
+					{#each statCards as stat (stat.label)}
+						<div class="min-w-0 rounded-md border border-border bg-card px-3 py-1.5">
+							<p class="truncate text-[10px] uppercase tracking-wide text-muted-foreground">{stat.label}</p>
+							<p class="truncate text-sm font-semibold tabular-nums">{stat.value}</p>
+						</div>
+					{/each}
+				</div>
+			{/if}
 		</header>
 
 		{#if error}<p class="mt-3 text-xs text-destructive">{error}</p>{/if}

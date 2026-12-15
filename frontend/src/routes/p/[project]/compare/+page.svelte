@@ -40,6 +40,9 @@
 	let baseline = $state('');
 	let smooth = $state(0.6);
 	let logScale = $state(false);
+	let viewMode = $state<'single' | 'grid'>('single');
+	let xMode = $state<'step' | 'relative' | 'progress'>('step');
+	let diffOnly = $state(true);
 	let search = $state('');
 	let error = $state('');
 	let copied = $state(false);
@@ -82,28 +85,43 @@
 		});
 	}
 
-	function seriesFor(run: RunSeries) {
-		const points = (run.series?.[metric] ?? []).filter((point) => point[1] != null);
-		return ema(points as [number, number][], smooth / 100);
+	function alignPoints(points: [number, number][]): [number, number][] {
+		if (!points.length || xMode === 'step') return points;
+		const first = points[0][0];
+		if (xMode === 'relative') {
+			return points.map(([s, v]) => [s - first, v]);
+		}
+		const last = points[points.length - 1][0];
+		const span = last - first;
+		if (span <= 0) return points.map(([, v], idx) => [points.length > 1 ? (idx / (points.length - 1)) * 100 : 0, v]);
+		return points.map(([s, v]) => [Number((((s - first) / span) * 100).toFixed(2)), v]);
 	}
 
-	const chartOption = $derived.by(() => {
-		if (!metric) {
+	function seriesFor(run: RunSeries, metricKey = metric) {
+		const points = (run.series?.[metricKey] ?? []).filter((point) => point[1] != null) as [number, number][];
+		return alignPoints(ema(points, smooth / 100) as [number, number][]);
+	}
+
+	function optionForMetric(metricKey: string, compact = false) {
+		if (!metricKey) {
 			return {
 				title: { text: 'Pick a metric', left: 'center', top: 'middle',
 					textStyle: { color: '#8b8d98', fontSize: 12, fontWeight: 'normal' } }
 			};
 		}
+		const xLabel = xMode === 'progress' ? '%' : xMode === 'relative' ? 'Δstep' : 'step';
 		return {
 			animation: false,
-			grid: { left: 56, right: 24, top: 28, bottom: 58 },
+			grid: compact ? { left: 46, right: 16, top: 20, bottom: 32 } : { left: 56, right: 24, top: 28, bottom: 58 },
 			tooltip: { trigger: 'axis', valueFormatter: (value: any) =>
 				typeof value === 'number' ? Number(value.toPrecision(4)) : value },
-			legend: {
-				type: 'scroll', bottom: 28, textStyle: { color: '#a0a2ab', fontSize: 11 },
-				inactiveColor: '#4a4c55'
-			},
-			xAxis: { type: 'value', name: 'step', nameTextStyle: { color: '#8b8d98', fontSize: 10 },
+			legend: compact
+				? { show: false }
+				: {
+					type: 'scroll', bottom: 28, textStyle: { color: '#a0a2ab', fontSize: 11 },
+					inactiveColor: '#4a4c55'
+				},
+			xAxis: { type: 'value', name: xLabel, nameTextStyle: { color: '#8b8d98', fontSize: 10 },
 				axisLine: { lineStyle: { color: '#3a3c43' } },
 				splitLine: { lineStyle: { color: '#26272c' } },
 				axisLabel: { color: '#8b8d98', fontSize: 10 } },
@@ -111,11 +129,13 @@
 				axisLine: { lineStyle: { color: '#3a3c43' } },
 				splitLine: { lineStyle: { color: '#26272c' } },
 				axisLabel: { color: '#8b8d98', fontSize: 10 } },
-			dataZoom: [
-				{ type: 'inside' },
-				{ type: 'slider', height: 16, bottom: 8,
-					textStyle: { color: '#8b8d98', fontSize: 9 } }
-			],
+			dataZoom: compact
+				? [{ type: 'inside' }]
+				: [
+					{ type: 'inside' },
+					{ type: 'slider', height: 16, bottom: 8,
+						textStyle: { color: '#8b8d98', fontSize: 9 } }
+				],
 			series: data.map((run, index) => ({
 				name: run.key,
 				type: 'line',
@@ -123,9 +143,47 @@
 				sampling: 'lttb',
 				lineStyle: { width: baseline && run.id === baseline ? 3 : 1.6 },
 				itemStyle: { color: colorOf(run, index) },
-				data: seriesFor(run)
+				data: seriesFor(run, metricKey)
 			}))
 		};
+	}
+
+	const chartOption = $derived.by(() => optionForMetric(metric, false));
+
+	const diffRows = $derived.by(() => {
+		if (!data.length) return [] as { key: string; values: string[]; differs: boolean }[];
+		const runMap = new Map(pickedRuns.map((r) => [r.id, r]));
+		const keySet = new Set<string>();
+		const perRun = data.map((item) => {
+			const record: Record<string, string> = {};
+			const cfg = runMap.get(item.id)?.config ?? {};
+			if (cfg && typeof cfg === 'object') {
+				for (const [k, v] of Object.entries(cfg)) {
+					if (k === 'provenance') continue;
+					const label = `cfg.${k}`;
+					keySet.add(label);
+					record[label] = typeof v === 'object' ? JSON.stringify(v) : String(v);
+				}
+			}
+			const sum = item.summary ?? {};
+			if (sum && typeof sum === 'object') {
+				for (const [k, v] of Object.entries(sum)) {
+					if (k === 'progress') continue;
+					const label = `sum.${k}`;
+					keySet.add(label);
+					record[label] = typeof v === 'object' ? JSON.stringify(v) : String(v);
+				}
+			}
+			return record;
+		});
+		const rows = [...keySet]
+			.sort()
+			.map((key) => {
+				const values = perRun.map((rec) => rec[key] ?? '—');
+				const differs = new Set(values).size > 1;
+				return { key, values, differs };
+			});
+		return diffOnly ? rows.filter((r) => r.differs) : rows;
 	});
 
 	function stats(run: RunSeries) {
@@ -206,7 +264,11 @@
 			}
 			const collected: RunSeries[] = [];
 			for (const [owner, ids] of groups) {
-				const query = new URLSearchParams({ runs: ids.join(','), keys: metric, max_points: '1200' });
+				const query = new URLSearchParams({
+					runs: ids.join(','),
+					keys: viewMode === 'grid' ? '' : metric,
+					max_points: '1200'
+				});
 				const out = await api.get<{ runs: RunSeries[] }>(
 					`/api/v1/projects/${owner}/series?${query}`
 				);
@@ -346,13 +408,53 @@
 						<input id="smooth" type="range" min="0" max="95" bind:value={smooth}
 							class="mt-2 w-full accent-brand" />
 					</div>
+					<div class="min-w-28">
+						<Label for="xmode">X-axis</Label>
+						<Select id="xmode" bind:value={xMode} class="h-8">
+							<option value="step">Step</option>
+							<option value="relative">Relative step</option>
+							<option value="progress">Progress %</option>
+						</Select>
+					</div>
 					<label class="flex items-center gap-1.5 pb-1 text-xs">
 						<input type="checkbox" bind:checked={logScale} class="accent-brand" /> log scale
 					</label>
+					<div class="ml-auto flex rounded border border-border bg-background p-0.5 text-[11px]">
+						<button
+							type="button"
+							class="rounded px-2 py-1 transition {viewMode === 'single' ? 'bg-muted font-medium text-foreground' : 'text-muted-foreground'}"
+							onclick={() => (viewMode = 'single')}
+						>
+							Single
+						</button>
+						<button
+							type="button"
+							class="rounded px-2 py-1 transition {viewMode === 'grid' ? 'bg-muted font-medium text-foreground' : 'text-muted-foreground'}"
+							onclick={() => {
+								viewMode = 'grid';
+								fetchSeries();
+							}}
+						>
+							Grid
+						</button>
+					</div>
 				</div>
-				<div class="px-2 py-1">
-					<Chart option={chartOption} height={420} />
-				</div>
+				{#if viewMode === 'single'}
+					<div class="px-2 py-1">
+						<Chart option={chartOption} height={420} />
+					</div>
+				{:else}
+					<div class="grid gap-3 p-3 md:grid-cols-2">
+						{#each metricOptions.slice(0, 8) as mKey (mKey)}
+							<div class="rounded-md border border-border/70 bg-background/40 p-2">
+								<p class="mb-1 truncate px-1 font-mono text-[11px] font-medium text-muted-foreground">{mKey}</p>
+								<Chart option={optionForMetric(mKey, true)} height={220} />
+							</div>
+						{:else}
+							<p class="col-span-2 py-8 text-center text-xs text-muted-foreground">No metrics available for grid view.</p>
+						{/each}
+					</div>
+				{/if}
 			</Card>
 
 			<Card padded={false}>
@@ -411,6 +513,44 @@
 					</table>
 				</div>
 			</Card>
+
+			{#if data.length > 1}
+				<Card title="Config & Summary Diff" description="Compare hyperparameters and summary fields across selected runs." padded={false}>
+					<div class="flex items-center justify-between border-b border-border px-3 py-2 text-xs">
+						<span class="text-muted-foreground">{diffRows.length} {diffOnly ? 'differing' : 'total'} fields</span>
+						<label class="flex cursor-pointer items-center gap-1.5">
+							<input type="checkbox" bind:checked={diffOnly} class="accent-brand" /> Diff only
+						</label>
+					</div>
+					<div class="max-h-72 overflow-auto">
+						<table class="w-full text-left text-xs">
+							<thead class="sticky top-0 border-b border-border bg-card text-[11px] text-muted-foreground">
+								<tr>
+									<th class="px-3 py-1.5 font-medium">Key</th>
+									{#each data as run (run.id)}
+										<th class="px-3 py-1.5 font-mono font-medium">{run.key}</th>
+									{/each}
+								</tr>
+							</thead>
+							<tbody>
+								{#each diffRows as row (row.key)}
+									<tr class="border-b border-border/40 last:border-0 {row.differs ? 'bg-amber-500/5' : ''}">
+										<td class="px-3 py-1.5 font-mono text-[11px] text-muted-foreground">{row.key}</td>
+										{#each row.values as val, idx (idx)}
+											<td class="max-w-44 truncate px-3 py-1.5 font-mono text-[11px]" title={val}>{val}</td>
+										{/each}
+									</tr>
+								{:else}
+									<tr><td colspan={data.length + 1} class="px-3 py-6 text-center text-muted-foreground">
+										{diffOnly ? 'No differing config or summary fields.' : 'No config or summary fields recorded.'}
+									</td></tr>
+								{/each}
+							</tbody>
+						</table>
+					</div>
+				</Card>
+			{/if}
+
 			{#if pickedRuns.length && !metricOptions.length}
 				<p class="text-[11px] text-muted-foreground">These runs have no metrics yet.</p>
 			{/if}

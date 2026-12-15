@@ -1,4 +1,4 @@
-﻿<script lang="ts">
+<script lang="ts">
 	import { goto } from '$app/navigation';
 	import { page } from '$app/state';
 	import { api, apiErrorMessage } from '#lib/api';
@@ -11,6 +11,7 @@
 	import Select from '#lib/components/ui/select.svelte';
 	import Textarea from '#lib/components/ui/textarea.svelte';
 	import { session } from '#lib/session.svelte';
+	import { toast } from '#lib/toast.svelte';
 	import type { AdapterSchema, Project, Profile, SourceSchema } from '#lib/types';
 	import { copyText } from '#lib/clipboard';
 	import { BellRing, Check, Copy, KeyRound, Trash2 } from 'lucide-svelte';
@@ -28,6 +29,8 @@
 	let refillEnabled = $state(false);
 	let refillQueue = $state('');
 	let refillSteps = $state('');
+	let stalledAlerts = $state(false);
+	let snippetLang = $state<'python' | 'curl'>('python');
 	let members = $state<any[]>([]);
 	let tokens = $state<any[]>([]);
 	let error = $state('');
@@ -54,6 +57,15 @@
 	let copied = $state(false);
 
 	const ALL_SCOPES = ['read', 'write', 'ingest', 'exec'];
+
+	const snippetCode = $derived.by(() => {
+		const slugOrId = project?.slug ?? 'my-project';
+		const origin = typeof window !== 'undefined' ? window.location.origin : 'http://localhost:8080';
+		if (snippetLang === 'python') {
+			return `import stm\n\nwith stm.init(\n    project="${slugOrId}",\n    run="run-01",\n    url="${origin}",\n) as run:\n    for step in range(100):\n        run.log({"loss": 1.0 / (step + 1)}, step=step)\n        run.progress("train", current=step + 1, total=100, unit="step")`;
+		}
+		return `curl -X POST "${origin}/api/v1/projects/${slugOrId}/ingest/metrics" \\\n  -H "Authorization: Bearer $STM_TOKEN" \\\n  -H "Content-Type: application/json" \\\n  -d '{"run":"run-01","points":[{"key":"loss","step":1,"value":0.42}]}'`;
+	});
 
 	async function load() {
 		try {
@@ -84,6 +96,7 @@
 				: refill.max_episodes
 					? String(refill.max_episodes)
 					: '';
+			stalledAlerts = Boolean(project.config?.stalled_progress_alerts);
 			members = (await api.get<{ members: any[] }>(`/api/v1/projects/${project.id}/members`)).members;
 			const all = await api.get<{ tokens: any[] }>('/api/v1/auth/tokens');
 			tokens = all.tokens.filter((t) => t.project_id === project?.id);
@@ -203,6 +216,7 @@
 			}
 			delete refill.max_episodes;
 			config.refill = refill;
+			config.stalled_progress_alerts = stalledAlerts;
 			const out = await api.patch<{ project: Project }>(`/api/v1/projects/${project.id}`, {
 				name, description, config
 			});
@@ -453,16 +467,27 @@
 						</div>
 					</div>
 				</div>
+				<div class="rounded-md border border-border/60 p-3 sm:col-span-2">
+					<label class="flex items-center gap-2 text-sm font-medium">
+						<input type="checkbox" bind:checked={stalledAlerts} />
+						Stalled progress detection
+					</label>
+					<p class="mt-1 text-xs text-muted-foreground">
+						Show a warning badge and diagnostic notice on Overview when a running progress bar has not updated for more than 10 minutes. Leave off for long-interval workloads.
+					</p>
+				</div>
 			</div>
-			<div class="mt-3 flex items-center justify-between">
+			<div class="mt-3 flex items-center justify-between gap-3">
 				<button
 					type="button"
-					class="inline-flex items-center gap-1 font-mono text-[10px] text-muted-foreground hover:text-foreground"
+					class="flex min-w-0 items-center gap-1 font-mono text-[10px] text-muted-foreground hover:text-foreground"
 					onclick={() => copy(project?.id ?? '')}
+					title={project.id}
 				>
-					{#if copied}<Check size={11} />{:else}<Copy size={11} />{/if} {project.id}
+					{#if copied}<Check size={11} class="shrink-0" />{:else}<Copy size={11} class="shrink-0" />{/if}
+					<span class="truncate">{project.id}</span>
 				</button>
-				<Button onclick={saveBasics}>Save</Button>
+				<Button class="shrink-0" onclick={saveBasics}>Save</Button>
 			</div>
 		</Card>
 
@@ -593,6 +618,40 @@
 					{/each}
 				</div>
 			{/if}
+		</Card>
+
+		<Card title="SDK & API Snippet" description="Ready-to-paste logging snippet for this project.">
+			<div class="space-y-3">
+				<div class="flex items-center justify-between gap-2">
+					<div class="flex rounded border border-border bg-background p-0.5 text-xs">
+						<button
+							type="button"
+							class="rounded px-2.5 py-1 transition {snippetLang === 'python' ? 'bg-muted font-medium text-foreground' : 'text-muted-foreground'}"
+							onclick={() => (snippetLang = 'python')}
+						>
+							Python (STM SDK)
+						</button>
+						<button
+							type="button"
+							class="rounded px-2.5 py-1 transition {snippetLang === 'curl' ? 'bg-muted font-medium text-foreground' : 'text-muted-foreground'}"
+							onclick={() => (snippetLang = 'curl')}
+						>
+							cURL (REST API)
+						</button>
+					</div>
+					<Button
+						variant="outline"
+						size="sm"
+						onclick={async () => {
+							await copyText(snippetCode);
+							toast.success('Snippet copied');
+						}}
+					>
+						<Copy size={13} /> Copy
+					</Button>
+				</div>
+				<pre class="overflow-x-auto rounded-md border border-border bg-background/70 p-3 font-mono text-[11px] leading-relaxed text-foreground/90">{snippetCode}</pre>
+			</div>
 		</Card>
 
 		<Card title="Danger zone" description="Archiving hides the project and stops the watcher. Rows stay in the database.">

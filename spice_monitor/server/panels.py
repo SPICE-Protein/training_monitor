@@ -20,6 +20,9 @@ PANELS = [
     {"type": "stat", "title": "Summary numbers",
      "description": "Latest values from the run summary, or the fields listed in config.stats.",
      "fields": []},
+    {"type": "progress", "title": "Progress bars",
+     "description": "Live custom progress bars reported by the run.",
+     "fields": []},
     {"type": "line", "title": "Line chart",
      "description": "Metric keys over steps. Several runs overlay; no keys means the run's first metrics.",
      "fields": [
